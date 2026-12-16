@@ -7,6 +7,7 @@ set positional-arguments
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 tests := "src/merge_train/tests"
+script_tests := "scripts/tests"
 
 # Lists the recipes.
 default:
@@ -37,7 +38,7 @@ lint:
 # The unit tests: the train's decisions with the fake GitHub, no git, no
 # network. Arguments go to pytest (`-k slots`).
 test-unit *args:
-    uv run pytest {{ tests }}/unit "$@"
+    uv run pytest {{ tests }}/unit {{ script_tests }} "$@"
 
 # The integration tests: real git in throwaway repositories (a bare origin and
 # its clones) driving the train's git paths against the fake GitHub.
@@ -51,7 +52,7 @@ test-features *args:
 
 # All three suites in one pytest run, for one summary line.
 test *args:
-    uv run pytest {{ tests }}/unit {{ tests }}/integration {{ tests }}/features "$@"
+    uv run pytest {{ tests }}/unit {{ script_tests }} {{ tests }}/integration {{ tests }}/features "$@"
 
 # Mutation testing on the functions changed since `base`'s merge base (CI's
 # gate on a pull request); fails when a mutant survives or no test reaches it.
