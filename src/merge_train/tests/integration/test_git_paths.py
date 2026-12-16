@@ -53,10 +53,16 @@ class World:
         self.gate(monkeypatch, ("true",))
         self.gh = FakeGitHub(monkeypatch, origin=self.origin, work=base / "github", state=state)
 
-    def gate(self, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]) -> None:
-        """The local gate the train runs, with no changed-paths lanes and no target folder."""
-        config = dataclasses.replace(train.CONFIG, quick_gate=command, changed_paths=(), target_env="", docs_gates=())
+    def gate(
+        self, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], changed_paths: tuple[str, ...] = ()
+    ) -> None:
+        """The local gate the train runs, with no docs gates, no target folder,
+        and the changed-paths command given (none: no lanes)."""
+        config = dataclasses.replace(
+            train.CONFIG, quick_gate=command, changed_paths=changed_paths, target_env="", docs_gates=()
+        )
         monkeypatch.setattr(train, "CONFIG", config)
+        monkeypatch.setattr(train, "DOCS_CHECKS", ())
 
     def pr(self, number: int, name: str, path: str, text: str, draft: bool = True) -> Path:
         """A worktree `name` on branch feat/<name> from origin/main, one commit, pushed, its PR open."""
@@ -140,6 +146,16 @@ def test_a_merge_whose_tree_differs_from_the_tested_one_stops_before_cleanup(wor
         land("a", ask_coderabbit=False)
     assert wt.exists()
     assert "feat/a" in git(world.origin, "branch", "--format=%(refname:short)").split()
+
+
+def test_a_docs_only_change_runs_the_quick_gate_when_no_docs_gate_is_configured(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(7, "a", "a.md", "docs\n")
+    world.gate(monkeypatch, ("false",), changed_paths=("sh", "-c", "echo docs-only=true"))
+    with pytest.raises(Stop, match="#7 quick-ci failed"):
+        land("a", ask_coderabbit=False)
+    assert not any(call[1:3] == ("pr", "ready") for call in world.gh.calls)
 
 
 # --- batches -------------------------------------------------------------------

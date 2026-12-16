@@ -1134,3 +1134,14 @@ def test_a_never_started_job_with_no_capacity_annotation_is_rerun_once_then_stop
         train.await_main_green(SHA, 12)
     assert gh.reruns == [0.0]
     assert gh.annotations_read == []
+
+
+def test_a_required_ci_check_with_no_feeders_entry_waits_until_it_is_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A check the CI workflow reports, missing from [ci.feeders], isn't
+    passed by its absence; one another workflow reports isn't waited for."""
+    monkeypatch.setattr(train, "CI_FEEDERS", {})
+    monkeypatch.setattr(train, "CI_SHARDS", {})
+    monkeypatch.setattr(train, "OTHER_WORKFLOW_CHECKS", frozenset({"Pull request title"}))
+    required = frozenset({"Lint", "Tests", "Pull request title"})
+    assert judge_jobs([_job("Lint")], required).ci is MainCI.PENDING
+    assert judge_jobs([_job("Lint"), _job("Tests")], required).ci is MainCI.GREEN

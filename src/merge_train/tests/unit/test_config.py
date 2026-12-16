@@ -103,6 +103,9 @@ def test_no_file_names_every_place_looked(tmp_path: Path) -> None:
             ("[gates]", "[ci]\nred_first = 'R'\n[gates]"), r"red_first names checks not in \[ci\] required: R"
         ),
         pytest.param(("[gates]", "[ci.feeders.X]\nneeds = ['a']\n[gates]"), r"feeders names checks not in"),
+        pytest.param(
+            ("[gates]", "[ci]\nother_workflow_checks = ['T']\n[gates]"), r"other_workflow_checks names checks not in"
+        ),
         pytest.param(("[gates]", "[ci.feeders.X]\nneeds = 'a'\n[gates]"), r"must be a list"),
         pytest.param(("[gates]", "[ci.feeders.X]\nafter = ['a']\n[gates]"), r"takes only `needs` and `shards`"),
         pytest.param(("[gates]", "[ci.lanes]\nUI = 3\n[gates]"), r"\[ci.lanes\] must map"),
