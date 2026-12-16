@@ -1,0 +1,8 @@
+# actionlint's settings.
+self-hosted-runner:
+  # GitHub-hosted runner labels newer than actionlint 1.7.12's list, which it
+  # would report as unknown: the pinned Ubuntu image. Listed here only so
+  # actionlint accepts it; it is GitHub's own. Remove once actionlint knows
+  # it: rhysd/actionlint#682.
+  labels:
+    - ubuntu-26.04
