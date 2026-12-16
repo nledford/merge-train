@@ -64,7 +64,10 @@ test *args:
 # on a pull request). Fails when a mutant survives or no test reaches it,
 # unless mutants-baseline.txt lists it; fails too when a listed one is caught
 # now, or the baseline gained an entry, so the list only shrinks.
-# Further arguments go to `mutmut run` (`--max-children 4`).
+# Further arguments go to `mutmut run` (`--max-children 4`). The baseline comes
+# from CI's Linux run: on macOS's case-insensitive file system a few mutants
+# (`GIT` for `git`, `head` for `HEAD`) survive and show as "not in the baseline";
+# CI's result is the one that counts.
 mutants base="origin/main" *args:
     uv run python scripts/mutation_gate.py "$@"
 
