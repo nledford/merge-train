@@ -2255,7 +2255,8 @@ class GitHubBatch:
     def drop(self, branch: str) -> None:
         run_id = self.live.pop(branch, None)
         if run_id:
-            run("gh", "run", "cancel", str(run_id), check=False)
+            # A run that ended meanwhile refuses the cancel; that's fine.
+            run("gh", "run", "cancel", str(run_id), check=False)  # pragma: no mutate (check=None is as falsy)
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
                 view = gh_json("run", "view", str(run_id), "--json", "status")

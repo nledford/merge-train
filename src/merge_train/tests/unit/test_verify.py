@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from typing import ClassVar
 
+import pytest
+
 from merge_train.verify import (
     golden_files,
     is_failure_line,
@@ -230,3 +232,15 @@ class WorktreeEnv(unittest.TestCase):
 
     def test_no_inherited_target_still_gets_the_worktrees_own(self):
         self.assertEqual(worktree_env(Path("/r/.worktrees/q-a"), {})["CARGO_TARGET_DIR"], "/r/.worktrees/q-a/target")
+
+
+def test_with_no_target_variable_a_worktree_keeps_the_inherited_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    import dataclasses
+
+    from merge_train import verify
+
+    monkeypatch.setattr(verify, "CONFIG", dataclasses.replace(verify.CONFIG, target_env=""))
+    inherited = {"PATH": "/bin"}
+    env = worktree_env(Path("/r/.worktrees/q-a"), inherited)
+    assert env == {"PATH": "/bin"}
+    assert env is not inherited

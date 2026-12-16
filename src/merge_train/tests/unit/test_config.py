@@ -164,11 +164,30 @@ def test_the_state_dir_variable_with_no_file_there_is_refused_naming_both_places
         config.find({"TRAIN_STATE_DIR": str(tmp_path / "empty")}, tmp_path)
 
 
-def test_a_gate_may_repeat_an_argument(tmp_path: Path) -> None:
+def test_a_command_may_repeat_an_argument(tmp_path: Path) -> None:
+    argv = '["uv", "run", "--with", "a", "--with", "b", "pytest"]'
     text = MINIMAL.replace(
-        'quick = ["just", "verify"]', 'quick = ["uv", "run", "--with", "a", "--with", "b", "pytest"]'
+        'quick = ["just", "verify"]',
+        f"quick = {argv}\ndocs = [{argv}]\nchanged_paths = {argv}\ntitle = {argv}",
     )
-    assert load(tmp_path, text).quick_gate == ("uv", "run", "--with", "a", "--with", "b", "pytest")
+    loaded = load(tmp_path, text)
+    expected = ("uv", "run", "--with", "a", "--with", "b", "pytest")
+    assert (loaded.quick_gate, loaded.docs_gates, loaded.changed_paths, loaded.title_check) == (
+        expected,
+        (expected,),
+        expected,
+        expected,
+    )
+
+
+def test_load_reads_from_the_folder_it_is_given_not_the_process_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "given").mkdir()
+    (tmp_path / "process").mkdir()
+    write(tmp_path / "given", MINIMAL.replace('root = "/srv/widgets"', f'root = "{tmp_path}"'))
+    monkeypatch.chdir(tmp_path / "process")
+    assert config.load({}, tmp_path / "given").source == tmp_path / "given" / "merge-train.toml"
 
 
 def test_a_root_that_doesnt_exist_is_refused_at_load(tmp_path: Path) -> None:

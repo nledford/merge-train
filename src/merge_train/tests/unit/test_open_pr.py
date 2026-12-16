@@ -124,3 +124,20 @@ def test_a_heading_title_wins_and_is_left_out_of_the_posted_body(faked: Faked) -
     assert create[create.index("--title") + 1] == "feat: from the heading"
     posted = Path(create[create.index("--body-file") + 1]).read_text()
     assert posted == "Closes #1\n## What changes\n"
+
+
+def test_a_worktree_name_is_under_the_worktrees_folder_and_a_path_is_kept() -> None:
+    assert open_pr.worktree("q-a") == open_pr.WORKTREES / "q-a"
+    assert open_pr.worktree("/elsewhere/q-a") == Path("/elsewhere/q-a")
+
+
+def test_the_pr_about_to_open_is_counted_as_a_draft_on_the_base_branch() -> None:
+    assert open_pr.new_pr("feat: a", "body", "feat/a", ["parked"]) == {
+        "number": 0,
+        "title": "feat: a",
+        "body": "body",
+        "isDraft": True,
+        "baseRefName": open_pr.MAIN,
+        "headRefName": "feat/a",
+        "labels": [{"name": "parked"}],
+    }

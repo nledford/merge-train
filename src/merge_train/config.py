@@ -146,20 +146,24 @@ class _Section:
             raise self.error(f"{self.where(key)} must be a whole number of at least {minimum}")
         return value
 
-    def texts(self, key: str, *, required: bool = False, names: bool = True) -> tuple[str, ...]:
+    def texts(self, key: str, *, required: bool = False, repeats: bool = False) -> tuple[str, ...]:
         """The key's list of non-empty strings; empty when absent unless `required`."""
         value = self.take(key, None if required else [])
         if value is None:
             raise self.error(f"{self.where(key)} is required")
-        return self.check_texts(key, value, required=required, names=names)
+        return self.check_texts(key, value, required=required, repeats=repeats)
 
-    def check_texts(self, key: str, value: object, *, required: bool = False, names: bool = True) -> tuple[str, ...]:
-        """`value`, read for `key`, as a list of non-empty strings: `names`
-        (check names, prefixes) may not repeat one; a command's arguments
-        (`names=False`) may, and a `required` one names at least one."""
+    def command(self, key: str, *, required: bool = False) -> tuple[str, ...]:
+        """A command's arguments, which may repeat one (`--with a --with b`)."""
+        return self.texts(key, required=required, repeats=True)
+
+    def check_texts(self, key: str, value: object, *, required: bool = False, repeats: bool = False) -> tuple[str, ...]:
+        """`value`, read for `key`, as a list of non-empty strings: names
+        (checks, prefixes) may not repeat one unless `repeats` (a command's
+        arguments), and a `required` list names at least one."""
         if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
             raise self.error(f"{self.where(key)} must be a list of non-empty strings")
-        if names and len(set(value)) != len(value):
+        if not repeats and len(set(value)) != len(value):
             raise self.error(f"{self.where(key)} lists a value twice")
         if required and not value:
             raise self.error(f"{self.where(key)} must name at least one argument")
@@ -244,13 +248,13 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
             raise ci.error(f"[ci] {what} names checks not in [ci] required: {', '.join(stray)}")
 
     gates = _Section(source, data, "gates")
-    quick = gates.texts("quick", required=True, names=False)
+    quick = gates.command("quick", required=True)
     docs = gates.take("docs", [])
     if not isinstance(docs, list):
         raise gates.error("[gates] docs must be a list of commands")
-    docs_gates = tuple(gates.check_texts("docs", item, required=True, names=False) for item in docs)
-    changed_paths = gates.texts("changed_paths", names=False)
-    title = gates.texts("title", names=False)
+    docs_gates = tuple(gates.check_texts("docs", item, required=True, repeats=True) for item in docs)
+    changed_paths = gates.command("changed_paths")
+    title = gates.command("title")
     busy = gates.text("busy", "", empty=True)
     # pgrep reads it as a POSIX extended regular expression; Python-only
     # syntax would make it match nothing, so the train would never wait.
