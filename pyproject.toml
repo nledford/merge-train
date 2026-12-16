@@ -13,6 +13,7 @@ merge-train = "merge_train.cli:main"
 
 [dependency-groups]
 dev = [
+    "mutmut>=3.10.0",
     "pytest",
     "pytest-bdd>=9.0.1",
     "ruff",
@@ -26,3 +27,9 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["src/merge_train/tests"]
 
+# Mutation testing (`just mutants`, `just mutants-full`). The tests live in
+# the package, so they are copied with it and never mutated themselves.
+[tool.mutmut]
+source_paths = ["src/merge_train/"]
+do_not_mutate = ["src/merge_train/tests/*"]
+pytest_add_cli_args_test_selection = ["src/merge_train/tests/"]

@@ -1,0 +1,89 @@
+# merge-train's workflows. CI runs these same recipes (.github/workflows/), so
+# a recipe that passes here passes there. `just` lists them.
+
+# Arguments reach recipes as "$1" and "$@", never pasted into the shell text:
+# a PR title or a branch name is untrusted input.
+set positional-arguments
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+tests := "src/merge_train/tests"
+
+# Lists the recipes.
+default:
+    @just --list
+
+# Installs the locked dev tools and points git at the versioned hooks in
+# .githooks/ (lint before a commit, the title check on its message, the tests
+# before a push), so a mistake shows before CI does.
+setup:
+    uv sync --locked
+    git config core.hooksPath .githooks
+
+# Formats the code and applies ruff's safe fixes, rewriting files in place.
+fmt:
+    uv run ruff format .
+    uv run ruff check --fix .
+
+# Fails when a file isn't formatted, without touching it: CI's formatting gate.
+fmt-check:
+    uv run ruff format --check .
+
+# The static checks: ruff's lints, its formatting check and ty's type check.
+lint:
+    uv run ruff check .
+    uv run ruff format --check .
+    uv run ty check
+
+# The unit tests: the train's decisions with the fake GitHub, no git, no
+# network. Arguments go to pytest (`-k slots`).
+test-unit *args:
+    uv run pytest {{ tests }}/unit "$@"
+
+# The integration tests: real git in throwaway repositories (a bare origin and
+# its clones) driving the train's git paths against the fake GitHub.
+test-integration *args:
+    uv run pytest {{ tests }}/integration "$@"
+
+# The feature scenarios: the train's rules in Given/When/Then (pytest-bdd),
+# stepped through the fake GitHub.
+test-features *args:
+    uv run pytest {{ tests }}/features "$@"
+
+# All three suites in one pytest run, for one summary line.
+test *args:
+    uv run pytest {{ tests }}/unit {{ tests }}/integration {{ tests }}/features "$@"
+
+# Mutation testing on the functions changed since `base`'s merge base (CI's
+# gate on a pull request); fails when a mutant survives or no test reaches it.
+# Further arguments go to `mutmut run` (`--max-children 4`).
+mutants base="origin/main" *args:
+    uv run python scripts/mutants.py "$@"
+
+# Mutation testing on the whole package: slow, and informational, since code
+# from before the gate has mutants no test catches yet.
+mutants-full *args:
+    uv run python scripts/mutants.py --full "$@"
+
+# Checks that a behavior branch's first commit after `base` is a `test:`
+# commit whose tests fail at run time (scripts/red_first.py says how).
+red-first base="origin/main":
+    uv run python scripts/red_first.py "$@"
+
+# Checks a pull request title (or commit subject) is a Conventional Commit:
+# it becomes the squash commit's subject. CI's `Pull request title` job.
+check-pr-title title:
+    uv run --no-project python scripts/check_pr_title.py "$1"
+
+# Everything CI checks but mutation testing and red-first: run before a push.
+verify: fmt-check lint test build
+
+# Builds the wheel and the sdist into dist/, replacing any older build.
+build:
+    rm -rf dist
+    uv build
+
+# Builds, then installs the wheel as the `merge-train` tool, replacing the
+# installed one: a train running from the old install keeps its code until it
+# exits, but the next command runs the new one.
+install: build
+    uv tool install --force dist/*.whl

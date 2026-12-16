@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The three test suites before a push (`just test`): CI runs them too, but a
+# red push costs a run and a reviewer's attention.
+set -euo pipefail
+exec just test
