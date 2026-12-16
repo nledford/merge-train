@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The static checks before each commit (`just lint`): seconds, and the
+# commonest CI failure caught before it costs a run.
+set -euo pipefail
+exec just lint

@@ -1,0 +1,40 @@
+# Checks the pull request's title (`just check-pr-title`): the title is the
+# squash commit's subject, so it must be a Conventional Commit (AGENTS.md).
+#
+# A workflow of its own, so editing a title reruns this check alone.
+# `synchronize` runs it too, so every head commit has the check. A required
+# check: don't rename it.
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  JUST_VERSION: "1.59.0"
+
+jobs:
+  title:
+    name: Pull request title
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      # The title is untrusted input: it reaches the recipe through an
+      # environment variable, never inside the shell text.
+      - env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: just check-pr-title "$PR_TITLE"

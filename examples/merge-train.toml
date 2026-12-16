@@ -1,0 +1,110 @@
+# merge-train.toml: the project merge-train lands pull requests for.
+#
+# merge-train reads $TRAIN_CONFIG, else $TRAIN_STATE_DIR/merge-train.toml,
+# else ./merge-train.toml. Unknown keys are refused. Keys marked "required"
+# have no default; every other line below shows its default unless it says
+# otherwise.
+
+[repository]
+# required: the GitHub repository, as in github.com/<owner>/<name>.
+owner = "your-account"
+name = "your-project"
+# The branch pull requests land on.
+base_branch = "main"
+
+[paths]
+# required: the local checkout the train works in. Relative to this file's
+# folder when not absolute.
+root = "/path/to/your-project"
+# Where the worktrees live, one per pull request; relative to root.
+worktrees = ".worktrees"
+# The train's state: heavy.lock, state/ (train.log, seen-reviews.json,
+# batch.lock, receipts/), verify/, bundles/ and gate logs. Relative to root;
+# default <worktrees>/merge-train. $TRAIN_STATE_DIR overrides it.
+state_dir = ".worktrees/merge-train"
+
+[slots]
+# Open pull requests that count against the limit (every one not parked).
+limit = 4
+
+[labels]
+# A parked pull request doesn't take a slot; at most one parked group is open.
+parked = "parked"
+# A pull request that changes behavior; it must pass the red-first check
+# before it joins a batch.
+behavior = "behavior"
+
+[reviewers]
+# CodeRabbit's GitHub login: its findings stop the train, and
+# `merge-train run --coderabbit` asks it with "@<login> review".
+coderabbit = "coderabbitai"
+# The second adversarial review (`merge-train second-review`): the model it
+# runs through omp, its spend cap in dollars, and a file holding what the
+# reviewer should know about the project (relative to this file). Each is
+# empty by default; the command refuses to run without a model and a cap.
+second_model = ""
+second_cap = ""
+second_brief = ""
+
+[ci]
+# The CI workflow's name (as `gh run list --workflow` shows it) and file (the
+# one a batch dispatches).
+workflow = "CI"
+workflow_file = "ci.yml"
+# The ruleset's required checks: the fallback when GitHub's rules API gives
+# none, and the exact set a batch requires (it refuses to batch when the
+# ruleset's set differs). Empty by default: then a run stops when the rules
+# API gives none, and batching is refused while the ruleset requires any.
+required = ["Lint", "Tests", "Pull request title"]
+# The required check that proves a behavior change's first commit is a failing
+# test; a pull request labeled with labels.behavior must pass it to be batched.
+# Empty by default (no such check).
+red_first = ""
+# Required checks CI reports only on a pull_request run, never on the
+# dispatched run a batch is tested on; each member's own head passed them.
+pr_only = []
+# Required checks another workflow reports (a title check, red-first): never
+# in a CI run, so never waited for there. Every other required check is the
+# CI workflow's: a run is green only once each is listed and passed.
+other_workflow_checks = ["Pull request title"]
+# Job-name prefixes whose failure is never reported as an optional failure
+# (a scheduled job sharing the workflow, say).
+ignored_job_prefixes = []
+# Job-name prefixes a dispatched run starts that no required check needs;
+# said once and canceled with the run.
+dispatch_only_job_prefixes = []
+
+# For each required check the CI workflow reports: the jobs it needs (by
+# name prefix). `needs` gate it; `shards` gate it too, and when GitHub never
+# started one, the check's own failure is excused and the run rerun. A check
+# with no entry gates on its own job alone, which the run waits for by name.
+[ci.feeders."Tests"]
+needs = ["Changed paths"]
+shards = ["Tests (shard "]
+
+# A failing job's name prefix and the changed-paths lane its paths are in:
+# after a red batch, the member whose changes touch that lane is retested
+# first. Any other job checks code (the `docs-only` lane not "true").
+[ci.lanes]
+"UI tests" = "ui"
+
+[gates]
+# required: the local gate the train runs on a rebased branch, and on a
+# batch's combined tree, before anything is pushed.
+quick = ["just", "verify"]
+# Run instead of `quick` when changed_paths reports docs-only=true, in order;
+# with none, a docs-only change runs `quick` too.
+docs = [["just", "docs-check"]]
+# A command given BASE and HEAD that prints key=value lanes, including
+# docs-only=true|false. Empty by default: every change runs `quick`.
+changed_paths = []
+# A command given the PR title that exits non-zero to refuse it; open-pr runs
+# it before opening a PR. Empty by default (no check).
+title = []
+# A regular expression; while `pgrep -f` matches it, another heavy check is
+# running and the gate waits. Empty by default (never waits).
+busy = ""
+# An environment variable set to <worktree>/target for each gate, so
+# worktrees never share build output (CARGO_TARGET_DIR for Rust). Empty by
+# default (none).
+target_env = ""

@@ -1,0 +1,396 @@
+"""The steps of the train's feature scenarios (*.feature beside this file),
+stepped through the fake GitHub and the scripted batch (train_fakes)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pytest_bdd import given, parsers, then, when
+from train_fakes import (
+    CHECK_MAC,
+    NOW,
+    FakeGitHub,
+    FakeOps,
+    capacity_notes,
+    green_run,
+    job,
+    members,
+    no_runner,
+    passed_checks,
+)
+
+from merge_train import train
+from merge_train.open_pr import new_pr
+from merge_train.train import CIVerdict, Receipt, Stop
+
+SHA = "a" * 40
+
+
+@dataclass
+class Outcome:
+    """What a When step left for the Then steps."""
+
+    stop: Stop | None = None
+    refusal: str | None = None
+    batch: list[int] = field(default_factory=list)
+    verdicts: list[CIVerdict] = field(default_factory=list)
+    conflict_at: int | None = None
+    on_ci: object = None
+    pushes_after: int | None = None
+    ops: FakeOps | None = None
+
+
+@pytest.fixture
+def gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    monkeypatch.setattr(train, "OPTIONAL_FAILURES", tmp_path / "main-optional-failures.log")
+    return FakeGitHub(monkeypatch, state=tmp_path)
+
+
+@pytest.fixture
+def outcome() -> Outcome:
+    return Outcome()
+
+
+def numbers(text: str) -> list[int]:
+    return [int(n) for n in re.findall(r"#(\d+)", text)]
+
+
+# --- PRs -------------------------------------------------------------------------
+
+
+@given(parsers.parse("the slot limit is {limit:d}"))
+def _slot_limit(limit: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "SLOT_LIMIT", limit)
+
+
+@given(parsers.parse("{count:d} counted PRs are open"))
+def _counted(gh: FakeGitHub, count: int) -> None:
+    for n in range(1, count + 1):
+        gh.open_pr(n, f"feat/{n}", title=f"PR {n}")
+
+
+@given(parsers.parse("PR #{number:d} is open and parked"))
+def _parked(gh: FakeGitHub, number: int) -> None:
+    gh.open_pr(number, f"feat/{number}", title=f"PR {number}", labels=[train.PARKED])
+
+
+@given(parsers.parse("PR #{number:d} is open"))
+def _open(gh: FakeGitHub, number: int) -> None:
+    gh.open_pr(number, f"feat/{number}", title=f"PR {number}", draft=True)
+
+
+@given(parsers.parse("PR #{number:d} is open and ready"))
+def _ready(gh: FakeGitHub, number: int) -> None:
+    gh.open_pr(number, f"feat/{number}", title=f"PR {number}")
+
+
+@given(parsers.parse('"{who}" requested changes on PR #{number:d}'))
+def _changes_requested(gh: FakeGitHub, who: str, number: int) -> None:
+    review(gh, who, number, "CHANGES_REQUESTED")
+
+
+@given(parsers.parse('"{who}" commented on PR #{number:d}'))
+def _commented(gh: FakeGitHub, who: str, number: int) -> None:
+    review(gh, who, number, "COMMENTED")
+
+
+def review(gh: FakeGitHub, who: str, number: int, state: str) -> None:
+    pr = gh.prs[number]
+    pr.reviews.append(
+        {"id": f"r{number}-{len(pr.reviews)}", "author": {"login": who}, "state": state, "body": "", "commit": {}}
+    )
+
+
+@given(parsers.parse('its required check "{name}" failed'))
+def _required_failed(gh: FakeGitHub, name: str) -> None:
+    pr = list(gh.prs.values())[-1]
+    pr.checks = [{**c, "conclusion": "FAILURE"} if c["name"] == name else c for c in passed_checks(pr.number)]
+
+
+@given(parsers.parse('its optional check "{name}" failed'))
+def _optional_failed(gh: FakeGitHub, name: str) -> None:
+    pr = list(gh.prs.values())[-1]
+    pr.checks = [*(pr.checks or passed_checks(pr.number)), {"id": f"c-{name}", "name": name, "conclusion": "FAILURE"}]
+
+
+@when("a new counted PR is opened")
+def _new_counted(gh: FakeGitHub, outcome: Outcome) -> None:
+    outcome.refusal = train.refusal(train.open_prs() or [], new_pr("feat: new", "", "feat/new", []))
+
+
+@when("a new parked PR is opened that stacks on nothing")
+def _new_parked(gh: FakeGitHub, outcome: Outcome) -> None:
+    outcome.refusal = train.refusal(train.open_prs() or [], new_pr("feat: new", "", "feat/new", [train.PARKED]))
+
+
+@when(parsers.parse("the train takes PR #{number:d}"))
+def _takes(gh: FakeGitHub, outcome: Outcome, number: int) -> None:
+    try:
+        train.unpark(number)
+    except Stop as stop:
+        outcome.stop = stop
+
+
+@when("the train watches the open PRs twice")
+def _watches(gh: FakeGitHub) -> None:
+    train.watch()
+    gh.clock.sleep(train.WATCH_EVERY_S)
+    train.watch()
+
+
+@when(parsers.parse("PR #{number:d} is checked for a batch"))
+def _checked_for_batch(gh: FakeGitHub, outcome: Outcome, number: int) -> None:
+    try:
+        seen = set(train.json.loads(train.WATCH_STATE.read_text()).get("seen") or [])
+    except FileNotFoundError:
+        seen = set()
+    view, checks = train.batch_pr(number), train.required_buckets(number)
+    assert view is not None and checks is not None
+    outcome.refusal = "; ".join(train.batch_refusals(view, train.open_prs() or [], seen, checks)) or None
+
+
+@then(parsers.parse('it is refused with "{text}"'))
+def _refused(outcome: Outcome, text: str) -> None:
+    assert outcome.refusal is not None and text in outcome.refusal, outcome.refusal
+
+
+@then("it fits")
+def _fits(outcome: Outcome) -> None:
+    assert outcome.refusal is None
+
+
+@then(parsers.parse("PR #{number:d} is still parked"))
+def _still_parked(gh: FakeGitHub, number: int) -> None:
+    assert train.PARKED in gh.prs[number].labels
+
+
+@then(parsers.parse("PR #{number:d} is no longer parked"))
+def _unparked(gh: FakeGitHub, outcome: Outcome, number: int) -> None:
+    assert outcome.stop is None
+    assert train.PARKED not in gh.prs[number].labels
+
+
+@then(parsers.parse('it says "{line}" once'))
+def _says_once(gh: FakeGitHub, line: str) -> None:
+    assert gh.said.count(line) == 1, gh.said
+
+
+@then(parsers.parse('it says nothing about "{text}"'))
+def _says_nothing(gh: FakeGitHub, text: str) -> None:
+    assert not any(text in line for line in gh.said), gh.said
+
+
+# --- main's CI -------------------------------------------------------------------
+
+
+@given(parsers.parse("main's CI on the tested commit passes after {minutes:d} minutes"))
+def _passes_after(gh: FakeGitHub, minutes: int) -> None:
+    gh.main_ready_at = minutes * 60.0
+
+
+@given(parsers.parse('main\'s CI on the tested commit failed in the required check "{name}"'))
+def _red_main(gh: FakeGitHub, name: str) -> None:
+    gh.attempts = [(green_run(job(name, conclusion="failure")), "failure")]
+
+
+@given(parsers.parse('main\'s CI on the tested commit failed only in the optional job "{name}"'))
+def _optional_red(gh: FakeGitHub, name: str) -> None:
+    gh.attempts = [(green_run(job(name, conclusion="failure")), "failure")]
+
+
+@given("main's CI canceled the macOS check once for want of a runner")
+def _no_runner_once(gh: FakeGitHub) -> None:
+    gh.attempts = [(green_run(no_runner(7)), "failure"), (green_run(), "success")]
+    gh.annotations[7] = capacity_notes()
+
+
+@given("main's CI keeps canceling the macOS check for want of a runner")
+def _no_runner_always(gh: FakeGitHub) -> None:
+    gh.attempts = [(green_run(no_runner(100 + n)), "failure") for n in range(train.CAPACITY_RERUNS + 1)]
+    for n in range(train.CAPACITY_RERUNS + 1):
+        gh.annotations[100 + n] = capacity_notes()
+
+
+@given("GitHub never starts the macOS check, with no capacity notice")
+def _never_started(gh: FakeGitHub) -> None:
+    made = datetime.fromtimestamp(NOW - 30 * 60, UTC).isoformat()
+    stuck = job(CHECK_MAC, "queued", None, id=3, runner_name=None, created_at=made)
+    gh.attempts = [(green_run(stuck), "failure"), (green_run(stuck), "failure")]
+
+
+@when(parsers.parse("PR #{number:d} waits for main's CI"))
+def _waits(gh: FakeGitHub, outcome: Outcome, number: int) -> None:
+    try:
+        train.await_main_green(SHA, number)
+    except Stop as stop:
+        outcome.stop = stop
+
+
+@then(parsers.parse("the train says once that PR #{number:d} waits for main's CI"))
+def _said_waits(gh: FakeGitHub, number: int) -> None:
+    assert [line for line in gh.said if line.startswith(f"#{number} waits for main's CI")] == [
+        f"#{number} waits for main's CI on {SHA[:9]}"
+    ]
+
+
+@then(parsers.parse("the wait ends after at least {minutes:d} minutes"))
+def _ends_after(gh: FakeGitHub, outcome: Outcome, minutes: int) -> None:
+    assert outcome.stop is None
+    assert gh.clock.monotonic() >= minutes * 60
+
+
+@then("the wait ends")
+def _ends(outcome: Outcome) -> None:
+    assert outcome.stop is None, outcome.stop
+
+
+@then(parsers.parse('the train says "{text}"'))
+def _says(gh: FakeGitHub, text: str) -> None:
+    assert any(text in line for line in gh.said), gh.said
+
+
+@then(parsers.parse("main's run was rerun once, after at least {minutes:d} minutes"))
+def _rerun_after(gh: FakeGitHub, minutes: int) -> None:
+    assert len(gh.reruns) == 1
+    assert gh.reruns[0] >= minutes * 60
+
+
+@then(parsers.parse("main's run was rerun {count:d} times, each after a longer wait"))
+def _reruns_backing_off(gh: FakeGitHub, count: int) -> None:
+    assert len(gh.reruns) == count
+    waited = [later - earlier for earlier, later in zip([0.0, *gh.reruns], gh.reruns, strict=False)]
+    assert all(gap >= minutes * 60 for gap, minutes in zip(waited, train.CAPACITY_BACKOFF_MIN, strict=True))
+    assert list(train.CAPACITY_BACKOFF_MIN) == sorted(train.CAPACITY_BACKOFF_MIN)
+
+
+@then("main's run was rerun once, at once")
+def _rerun_at_once(gh: FakeGitHub) -> None:
+    assert gh.reruns == [0.0]
+
+
+# --- batches ---------------------------------------------------------------------
+
+
+@given(parsers.re(r"a batch of PRs (?P<text>.+)"))
+def _batch(outcome: Outcome, text: str) -> None:
+    outcome.batch = numbers(text)
+
+
+@given("the combined run fails")
+def _combined_red(outcome: Outcome) -> None:
+    outcome.verdicts.append(CIVerdict.RED)
+
+
+@given("the combined run passes")
+def _combined_green(outcome: Outcome) -> None:
+    outcome.verdicts.append(CIVerdict.GREEN)
+
+
+@given("every combined run passes")
+def _every_green(outcome: Outcome) -> None:
+    outcome.verdicts.extend([CIVerdict.GREEN] * (train.MAX_REBUILDS + 1))
+
+
+@given(parsers.parse("PR #{number:d} passes alone"))
+def _alone_green(outcome: Outcome, number: int) -> None:
+    outcome.verdicts.append(CIVerdict.GREEN)
+
+
+@given(parsers.parse("PR #{number:d} fails alone"))
+def _alone_red(outcome: Outcome, number: int) -> None:
+    outcome.verdicts.append(CIVerdict.RED)
+
+
+@given(parsers.parse("PR #{number:d} conflicts with the PRs before it"))
+def _conflicts(outcome: Outcome, number: int) -> None:
+    outcome.conflict_at = outcome.batch.index(number)
+
+
+@given("main moves during the first combined run")
+def _main_moves_once(outcome: Outcome) -> None:
+    def move(ops: FakeOps, run: int) -> None:
+        if run == 1:
+            ops.main = "m2"
+
+    outcome.on_ci = move
+
+
+@given("main moves during every combined run")
+def _main_keeps_moving(outcome: Outcome) -> None:
+    def move(ops: FakeOps, run: int) -> None:
+        ops.main = f"m{run + 1}"
+
+    outcome.on_ci = move
+
+
+@given(parsers.parse("someone pushes to main right after PR #{number:d} merges"))
+def _push_after(outcome: Outcome, number: int) -> None:
+    outcome.pushes_after = number
+
+
+@when("the batch lands")
+def _lands(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "say", lambda _: None)
+    ops = FakeOps(outcome.verdicts, on_ci=outcome.on_ci, conflict_at=outcome.conflict_at)
+    merge = ops.merge
+
+    def merge_then_someone_pushes(member):
+        commit = merge(member)
+        if member.number == outcome.pushes_after:
+            ops.main = "pushed-by-someone"
+        return commit
+
+    ops.merge = merge_then_someone_pushes
+    outcome.ops = ops
+    try:
+        train.land_batch(members(*outcome.batch), [], ops, Receipt(tmp_path / "receipt.json", {}))
+    except Stop as stop:
+        outcome.stop = stop
+
+
+def landed(outcome: Outcome) -> FakeOps:
+    assert outcome.ops is not None
+    return outcome.ops
+
+
+@then(parsers.parse("PR #{number:d} is merged"))
+def _merged(outcome: Outcome, number: int) -> None:
+    assert number in landed(outcome).merged
+
+
+@then(parsers.re(r"PRs (?P<text>.+) are merged"))
+def _all_merged(outcome: Outcome, text: str) -> None:
+    assert landed(outcome).merged == numbers(text)
+
+
+@then("nothing is merged")
+def _nothing_merged(outcome: Outcome) -> None:
+    assert landed(outcome).merged == []
+
+
+@then(parsers.parse("PR #{number:d} lands on its own"))
+def _single(outcome: Outcome, number: int) -> None:
+    assert landed(outcome).single == [number]
+
+
+@then("the batch was built twice, the second time on the new main")
+def _rebuilt(outcome: Outcome) -> None:
+    assert [base for base, _ in landed(outcome).builds] == ["m1", "m2"]
+
+
+@then(parsers.parse("PR #{number:d} is left for the next batch"))
+def _left(outcome: Outcome, number: int) -> None:
+    assert number not in landed(outcome).merged
+    assert outcome.stop is not None and "the rest is left for the next batch" in str(outcome.stop)
+
+
+# --- shared ----------------------------------------------------------------------
+
+
+@then(parsers.parse('the train stops with "{text}"'))
+def _stops(outcome: Outcome, text: str) -> None:
+    assert outcome.stop is not None and text in str(outcome.stop), outcome.stop

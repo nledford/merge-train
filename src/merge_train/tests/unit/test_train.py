@@ -1,0 +1,1226 @@
+"""Decision tests for train.py: `uvx --with pytest pytest tests`."""
+
+import fcntl
+import subprocess
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+from train_fakes import (
+    CHECK_MAC,
+    MUT_AGG,
+    NOW,
+    UI_AGG,
+    FakeGitHub,
+    FakeOps,
+    H,
+)
+from train_fakes import capacity_notes as _capacity_notes
+from train_fakes import dropped as _dropped
+from train_fakes import green_run as _green_run
+from train_fakes import job as _job
+from train_fakes import members as _members
+from train_fakes import no_runner as _no_runner
+from train_fakes import pr_view as _pr
+
+from merge_train import train
+from merge_train.train import (
+    REQUIRED_FALLBACK,
+    BisectVerdict,
+    CIVerdict,
+    Conflict,
+    Gate,
+    JobsVerdict,
+    Landed,
+    MainCI,
+    Member,
+    Receipt,
+    Rerun,
+    Review,
+    Stop,
+    Wait,
+    batch_refusals,
+    bisect_candidate,
+    bisect_verdict,
+    build_combined,
+    cancelled_required,
+    clean_up,
+    coderabbit_verdict,
+    conflicts,
+    dispatch_required,
+    failed_checks,
+    heavy_lock,
+    judge_jobs,
+    judge_main,
+    judge_wait,
+    land_batch,
+    land_one,
+    landed_verdict,
+    lanes,
+    merge_gate,
+    merge_refusal,
+    parse_batch,
+    parse_required,
+    plan_batch,
+    preflight_problems,
+    rate_limited_for,
+    read_retrying,
+    record_optional_failures,
+    rerun_step,
+    safe_name,
+    split_on_conflict,
+    summary,
+)
+
+
+class JudgeWait(unittest.TestCase):
+    head = "a" * 40
+    RUN: ClassVar = {
+        "pass": ("CheckRun", "SUCCESS"),
+        "fail": ("CheckRun", "FAILURE"),
+        "pending": ("CheckRun", None),
+        "skipping": ("CheckRun", "SKIPPED"),
+        "cancelled": ("CheckRun", "CANCELLED"),
+        "timed_out": ("CheckRun", "TIMED_OUT"),
+        "status_error": ("StatusContext", "ERROR"),
+        "status_ok": ("StatusContext", "SUCCESS"),
+    }
+
+    def pr(self, state="OPEN", head=None, checks=()):
+        nodes = []
+        for i, kind in enumerate(checks):
+            typ, value = self.RUN[kind]
+            nodes.append(
+                {"name": f"c{i}", "conclusion": value} if typ == "CheckRun" else {"context": f"s{i}", "state": value}
+            )
+        return {
+            "state": state,
+            "headRefOid": head or self.head,
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": nodes}}}}]},
+        }
+
+    def judge(self, *args, **kwargs):
+        return judge_wait(self.pr(*args, **kwargs), self.head)
+
+    def test_merged_wins_over_everything(self):
+        self.assertIs(self.judge("MERGED", head="b" * 40, checks=["fail"]), Wait.MERGED)
+
+    def test_closed_stops(self):
+        self.assertIs(self.judge("CLOSED"), Wait.CLOSED)
+
+    def test_a_moved_head_stops_even_with_green_checks(self):
+        self.assertIs(self.judge(head="b" * 40, checks=["pass"]), Wait.HEAD_MOVED)
+
+    def test_a_failed_check_stops_and_is_named(self):
+        pr = self.pr(checks=["pass", "fail", "pending", "timed_out"])
+        self.assertIs(judge_wait(pr, self.head), Wait.CHECK_FAILED)
+        self.assertEqual(failed_checks(pr), ["c1", "c3"])
+
+    def test_a_failed_commit_status_stops(self):
+        self.assertIs(self.judge(checks=["status_ok", "status_error"]), Wait.CHECK_FAILED)
+
+    def test_pending_skipped_and_cancelled_keep_waiting(self):
+        self.assertIs(self.judge(checks=["pending", "skipping", "cancelled", "pass"]), Wait.KEEP_WAITING)
+
+    def test_no_rollup_yet_keeps_waiting(self):
+        self.assertIs(
+            judge_wait(
+                {
+                    "state": "OPEN",
+                    "headRefOid": self.head,
+                    "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]},
+                },
+                self.head,
+            ),
+            Wait.KEEP_WAITING,
+        )
+
+    def review(self, body="", state="COMMENTED", head=None, who="coderabbitai"):
+        pr = self.pr()
+        pr["reviews"] = {
+            "nodes": [{"author": {"login": who}, "state": state, "body": body, "commit": {"oid": head or self.head}}]
+        }
+        return judge_wait(pr, self.head)
+
+    def test_actionable_review_on_the_tested_head_stops(self):
+        self.assertIs(self.review("<!-- x -->\n\n## Actionable comments\n<details>"), Wait.REVIEW_FINDINGS)
+
+    def test_changes_requested_stops(self):
+        self.assertIs(self.review(state="CHANGES_REQUESTED", who="nledford"), Wait.REVIEW_FINDINGS)
+
+    def test_a_clean_review_keeps_waiting(self):
+        self.assertIs(self.review("No actionable comments were generated."), Wait.KEEP_WAITING)
+
+    def test_findings_on_an_older_head_were_handled_before_the_rebase(self):
+        self.assertIs(self.review("## Actionable comments", head="c" * 40), Wait.KEEP_WAITING)
+
+    def test_findings_on_the_tested_head_count_after_an_older_heads_review(self):
+        pr = self.pr()
+        pr["reviews"] = {
+            "nodes": [
+                {"author": {"login": "coderabbitai"}, "state": "COMMENTED", "body": "", "commit": {"oid": "c" * 40}},
+                {
+                    "author": {"login": "coderabbitai"},
+                    "state": "COMMENTED",
+                    "body": "## Actionable comments",
+                    "commit": {"oid": self.head},
+                },
+            ]
+        }
+        self.assertIs(judge_wait(pr, self.head), Wait.REVIEW_FINDINGS)
+
+
+class CodeRabbitVerdict(unittest.TestCase):
+    head = "a" * 40
+    SUMMARY = (
+        "<!-- recent_review_status_start -->\nNo actionable comments were generated in the recent "
+        'review.\n<!-- recent_review_status_end -->\n<!-- change_assessment_commit:"{sha}" -->'
+    )
+
+    def pr(self, comments=(), reviews=()):
+        return {
+            "comments": {"nodes": [{"author": {"login": who}, "body": body} for who, body in comments]},
+            "reviews": {"nodes": list(reviews)},
+        }
+
+    def test_a_clean_summary_of_the_tested_head_is_clean(self):
+        pr = self.pr([("coderabbitai", self.SUMMARY.format(sha=self.head))])
+        self.assertIs(coderabbit_verdict(pr, self.head), Review.CLEAN)
+
+    def test_a_clean_summary_of_an_older_head_is_still_pending(self):
+        pr = self.pr([("coderabbitai", self.SUMMARY.format(sha="b" * 40))])
+        self.assertIs(coderabbit_verdict(pr, self.head), Review.PENDING)
+
+    def test_a_summary_without_the_no_findings_line_is_not_clean(self):
+        body = f'<!-- change_assessment_commit:"{self.head}" -->\nActionable comments posted: 4'
+        self.assertIs(coderabbit_verdict(self.pr([("coderabbitai", body)]), self.head), Review.PENDING)
+
+    def test_someone_else_quoting_the_summary_is_not_a_verdict(self):
+        pr = self.pr([("nledford", self.SUMMARY.format(sha=self.head))])
+        self.assertIs(coderabbit_verdict(pr, self.head), Review.PENDING)
+
+    def test_findings_on_the_tested_head_win_over_a_clean_summary(self):
+        pr = self.pr(
+            [("coderabbitai", self.SUMMARY.format(sha=self.head))],
+            [
+                {
+                    "author": {"login": "coderabbitai"},
+                    "state": "COMMENTED",
+                    "body": "## Actionable comments",
+                    "commit": {"oid": self.head},
+                }
+            ],
+        )
+        self.assertIs(coderabbit_verdict(pr, self.head), Review.FINDINGS)
+
+    def test_the_skip_notice_alone_is_pending(self):
+        pr = self.pr([("coderabbitai", "> ## Review skipped\n> Auto reviews are disabled")])
+        self.assertIs(coderabbit_verdict(pr, self.head), Review.PENDING)
+
+
+class RateLimited(unittest.TestCase):
+    asked = "2026-12-06T23:02:09Z"
+    LIMITED = "Review rate limited. More included reviews will be available in 23 minutes."
+
+    def pr(self, *comments):
+        return {
+            "comments": {
+                "nodes": [{"author": {"login": who}, "body": body, "createdAt": at} for who, at, body in comments]
+            }
+        }
+
+    def test_a_rate_limit_reply_after_the_ask_gives_its_wait(self):
+        pr = self.pr(("coderabbitai", "2026-12-06T23:02:13Z", self.LIMITED))
+        self.assertEqual(rate_limited_for(pr, self.asked), 23)
+
+    def test_a_rate_limit_reply_to_an_earlier_ask_is_not_this_one(self):
+        pr = self.pr(("coderabbitai", "2026-12-06T22:10:00Z", self.LIMITED))
+        self.assertIsNone(rate_limited_for(pr, self.asked))
+
+    def test_someone_else_quoting_the_reply_is_not_a_limit(self):
+        pr = self.pr(("nledford", "2026-12-06T23:05:00Z", self.LIMITED))
+        self.assertIsNone(rate_limited_for(pr, self.asked))
+
+    def test_a_limit_without_a_wait_waits_an_hour(self):
+        pr = self.pr(("coderabbitai", "2026-12-06T23:02:13Z", "Review rate limited. Try again later."))
+        self.assertEqual(rate_limited_for(pr, self.asked), 60)
+
+    def test_no_reply_is_no_limit(self):
+        self.assertIsNone(rate_limited_for(self.pr(), self.asked))
+
+
+@pytest.fixture
+def lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "heavy.lock"
+    monkeypatch.setattr(train, "HEAVY_LOCK", path)
+    return path
+
+
+def free(lock: Path) -> bool:
+    """Whether another holder could take the lock now."""
+    with lock.open("a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return True
+
+
+def test_the_lock_is_held_inside_and_names_its_holder(lock: Path) -> None:
+    with heavy_lock("verify.py q-x", tell=lambda _: None):
+        assert not free(lock)
+        assert "verify.py q-x" in lock.read_text()
+    assert free(lock)
+    assert lock.read_text() == ""
+
+
+def test_the_lock_is_released_when_the_body_raises(lock: Path) -> None:
+    with pytest.raises(Stop), heavy_lock("train.py", tell=lambda _: None):
+        raise Stop("x")
+    assert free(lock)
+
+
+class Lanes(unittest.TestCase):
+    def test_reads_the_docs_only_lane(self):
+        out = "docs-only=true\nguide=false\nmutants-crates=crates/app crates/domain\n"
+        self.assertEqual(lanes(out)["docs-only"], "true")
+        self.assertEqual(lanes(out)["mutants-crates"], "crates/app crates/domain")
+
+    def test_no_lane_line_is_not_docs_only(self):
+        self.assertNotEqual(lanes("warning: no merge base\n").get("docs-only"), "true")
+
+
+@pytest.mark.parametrize(
+    ("runs", "verdict"),
+    [
+        pytest.param([], MainCI.PENDING, id="no run yet"),
+        pytest.param([{"status": "in_progress", "conclusion": "", "databaseId": 1}], MainCI.PENDING, id="running"),
+        pytest.param([{"status": "completed", "conclusion": "success", "databaseId": 1}], MainCI.GREEN, id="success"),
+        pytest.param([{"status": "completed", "conclusion": "failure", "databaseId": 1}], MainCI.RED, id="failure"),
+        pytest.param([{"status": "completed", "conclusion": "timed_out", "databaseId": 1}], MainCI.RED, id="timeout"),
+        pytest.param(
+            [{"status": "completed", "conclusion": "startup_failure", "databaseId": 1}], MainCI.RED, id="startup"
+        ),
+        pytest.param(
+            [{"status": "completed", "conclusion": "cancelled", "databaseId": 1}],
+            MainCI.SUPERSEDED,
+            id="canceled by a later run is not red",
+        ),
+        pytest.param(
+            [
+                {"status": "completed", "conclusion": "failure", "databaseId": 1},
+                {"status": "completed", "conclusion": "success", "databaseId": 2},
+            ],
+            MainCI.GREEN,
+            id="a green rerun counts over the failed attempt",
+        ),
+        pytest.param(
+            [
+                {"status": "completed", "conclusion": "success", "databaseId": 2},
+                {"status": "queued", "conclusion": "", "databaseId": 3},
+            ],
+            MainCI.PENDING,
+            id="a newer attempt still running counts",
+        ),
+    ],
+)
+def test_judge_main(runs: list[dict], verdict: MainCI) -> None:
+    assert judge_main(runs) is verdict
+
+
+def test_a_scheduled_run_on_the_commit_does_not_hold_the_train() -> None:
+    pushed = {"databaseId": 1, "status": "completed", "conclusion": "success", "event": "push"}
+    weekly = {"databaseId": 2, "status": "queued", "conclusion": "", "event": "schedule"}
+    assert judge_main([pushed, weekly]) is MainCI.GREEN
+    assert judge_main([weekly]) is MainCI.PENDING
+
+
+DAILY = "Mutation testing (daily, shard 2 of 8)"
+
+
+@pytest.mark.parametrize(
+    ("jobs", "verdict"),
+    [
+        pytest.param(_green_run(_job(DAILY, "in_progress", "")), MainCI.GREEN, id="only daily mutants running"),
+        pytest.param(_green_run(_job(DAILY, conclusion="failure")), MainCI.GREEN, id="a daily shard failing"),
+        pytest.param(
+            _green_run(
+                _job("UI journeys (Firefox 2/3, axe-core, keyboard)", "in_progress", ""),
+                _job("Service managers (launchd)", "queued", ""),
+            ),
+            MainCI.GREEN,
+            id="optional jobs still running don't hold it",
+        ),
+        pytest.param(
+            _green_run(_job("Dependencies (cargo-deny)", conclusion="failure")), MainCI.GREEN, id="an optional failure"
+        ),
+        pytest.param(_green_run(_job(CHECK_MAC, "in_progress", "")), MainCI.PENDING, id="a required job running"),
+        pytest.param(
+            _green_run(_job("Check (ubuntu-latest)", conclusion="failure")), MainCI.RED, id="a required failure"
+        ),
+        pytest.param(
+            _green_run(_job("Release-build tests (no default features)", conclusion="timed_out")),
+            MainCI.RED,
+            id="a required timeout",
+        ),
+        pytest.param(
+            _green_run(
+                _job("UI build (web UI with the gallery, debug binary)", conclusion="failure"), without=(UI_AGG,)
+            ),
+            MainCI.RED,
+            id="a failed job a required aggregate needs",
+        ),
+        pytest.param(
+            _green_run(_job("Mutation testing (shard 2 of 2)", "in_progress", ""), without=(MUT_AGG,)),
+            MainCI.PENDING,
+            id="a shard of a required aggregate running",
+        ),
+        pytest.param(_green_run(without=(UI_AGG,)), MainCI.PENDING, id="a required aggregate not listed yet waits"),
+        pytest.param([_job("Changed paths")], MainCI.PENDING, id="only Changed paths listed: the rest is coming"),
+        pytest.param(_green_run(_job(MUT_AGG, conclusion="skipped")), MainCI.GREEN, id="skipped counts"),
+        pytest.param(
+            _green_run(_job(CHECK_MAC, conclusion="cancelled")), MainCI.PENDING, id="a canceled job waits for its rerun"
+        ),
+        pytest.param([_job(DAILY)], MainCI.PENDING, id="no gating job yet"),
+    ],
+)
+def test_judge_jobs(jobs: list[dict], verdict: MainCI) -> None:
+    assert judge_jobs(jobs).ci is verdict
+
+
+def test_a_finished_run_without_a_required_job_does_not_wait_for_it() -> None:
+    jobs = _green_run(without=(UI_AGG,))
+    assert judge_jobs(jobs, run_done=False).ci is MainCI.PENDING
+    assert judge_jobs(jobs, run_done=True).ci is MainCI.GREEN
+
+
+def test_optional_failures_are_named_and_never_the_daily_mutants() -> None:
+    jobs = _green_run(
+        _job("Dependencies (cargo-deny)", conclusion="failure"),
+        _job("UI journeys (WebKit 1/3, axe-core, keyboard)", conclusion="timed_out"),
+        _job("Service managers (launchd)", conclusion="cancelled"),
+        _job(DAILY, conclusion="failure"),
+    )
+    verdict = judge_jobs(jobs)
+    assert verdict.ci is MainCI.GREEN
+    assert verdict.optional_failures == ("Dependencies (cargo-deny)", "UI journeys (WebKit 1/3, axe-core, keyboard)")
+
+
+def test_only_the_required_names_given_gate() -> None:
+    """The rules API's set decides, not the fallback: a check the ruleset
+    stopped requiring is optional."""
+    required = REQUIRED_FALLBACK - {CHECK_MAC}
+    jobs = _green_run(_job(CHECK_MAC, conclusion="failure"))
+    verdict = judge_jobs(jobs, required)
+    assert verdict.ci is MainCI.GREEN
+    assert verdict.optional_failures == (CHECK_MAC,)
+    assert judge_jobs(jobs) == JobsVerdict(MainCI.RED)
+
+
+def test_a_required_job_github_never_started_needs_a_rerun() -> None:
+    verdict = judge_jobs(_green_run(_dropped(CHECK_MAC, 7)), not_acquired={7}, now=NOW, run_done=True)
+    assert verdict.ci is MainCI.PENDING
+    assert verdict.dropped == (CHECK_MAC,)
+
+
+def test_a_canceled_job_without_the_not_acquired_annotation_is_not_dropped() -> None:
+    assert judge_jobs(_green_run(_dropped(CHECK_MAC, 7)), not_acquired={8}).dropped == ()
+    started = _job(CHECK_MAC, conclusion="cancelled", id=7, runner_name="GitHub Actions 12", steps=[{"name": "x"}])
+    assert judge_jobs(_green_run(started), not_acquired={7}).dropped == ()
+
+
+def test_an_optional_job_github_never_started_is_ignored() -> None:
+    verdict = judge_jobs(_green_run(_dropped("Service managers (launchd)", 9)), not_acquired={9}, now=NOW)
+    assert verdict == JobsVerdict(MainCI.GREEN)
+
+
+def test_a_dropped_shard_excuses_its_own_aggregate_only() -> None:
+    shard = "UI journeys (Chromium 2/3, axe-core, keyboard)"
+    own = judge_jobs(_green_run(_dropped(shard, 5), _job(UI_AGG, conclusion="failure")), not_acquired={5})
+    assert own.ci is MainCI.PENDING
+    assert own.dropped == (shard, UI_AGG)
+    other = judge_jobs(
+        _green_run(_dropped("Mutation testing (shard 1 of 2)", 5), _job(UI_AGG, conclusion="failure")),
+        not_acquired={5},
+    )
+    assert other.ci is MainCI.RED
+
+
+def _queued(minutes_ago: int) -> dict:
+    made = datetime.fromtimestamp(NOW - minutes_ago * 60, UTC).isoformat()
+    return _job(CHECK_MAC, "queued", None, id=3, runner_name=None, created_at=made)
+
+
+def test_a_required_job_queued_past_the_limit_counts_as_never_started() -> None:
+    assert judge_jobs(_green_run(_queued(30)), now=NOW).dropped == (CHECK_MAC,)
+    assert judge_jobs(_green_run(_queued(10)), now=NOW) == JobsVerdict(MainCI.PENDING)
+
+
+def test_the_run_attempt_is_carried() -> None:
+    assert judge_jobs([{**job, "run_attempt": 2} for job in _green_run()]).attempt == 2
+
+
+@pytest.mark.parametrize(
+    ("run_done", "attempt", "reran", "left", "step"),
+    [
+        pytest.param(False, 1, None, 1, Rerun.WAIT, id="a running run can't be rerun yet"),
+        pytest.param(True, 1, None, 1, Rerun.RERUN, id="a finished run is rerun"),
+        pytest.param(True, 2, None, 1, Rerun.RERUN, id="after the workflow's own rerun, the train's one"),
+        pytest.param(True, 1, 1, 0, Rerun.SEEN, id="the rerun not visible yet"),
+        pytest.param(False, 2, 1, 0, Rerun.SEEN, id="the rerun running"),
+        pytest.param(True, 2, 1, 0, Rerun.STOP, id="dropped again after the train's last rerun"),
+        pytest.param(True, 2, 1, 3, Rerun.RERUN, id="dropped again with reruns left"),
+    ],
+)
+def test_rerun_step(run_done: bool, attempt: int, reran: int | None, left: int, step: Rerun) -> None:
+    assert rerun_step(run_done, attempt, reran, left) is step
+
+
+def test_required_names_come_from_the_rules_api_answer() -> None:
+    rules = [
+        {"type": "deletion"},
+        {
+            "type": "required_status_checks",
+            "parameters": {"required_status_checks": [{"context": "Check (ubuntu-latest)"}, {"context": UI_AGG}]},
+        },
+    ]
+    assert parse_required(rules) == {"Check (ubuntu-latest)", UI_AGG}
+    assert parse_required(None) == frozenset()
+    assert parse_required({"message": "Not Found"}) == frozenset()
+
+
+def test_the_fallback_list_matches_development_md() -> None:
+    """Ladderback's development.md §13.8 lists the ruleset's required checks;
+    the configured fallback is that list. Runs only against a configuration
+    whose root is a Ladderback checkout (MERGE_TRAIN_TEST_CONFIG)."""
+    path = train.ROOT / "docs" / "design" / "development.md"
+    if not path.is_file():
+        pytest.skip(
+            f"no Ladderback checkout at {train.ROOT}: a check of Ladderback's own docs, which only a run with "
+            "MERGE_TRAIN_TEST_CONFIG naming Ladderback's merge-train.toml can make; the suite's own "
+            "configuration has no checkout, by design"
+        )
+    doc = path.read_text()
+    section = doc.split("**Required check names.**", 1)[1].split("Renaming one", 1)[0]
+    listed = {line.strip()[3:-1] for line in section.splitlines() if line.strip().startswith("- `")}
+    assert listed == REQUIRED_FALLBACK
+
+
+def test_records_an_optional_failure_once_per_job_per_day(tmp_path: Path) -> None:
+    log = tmp_path / "state" / "main-optional-failures.log"
+    assert record_optional_failures(log, "2026-12-16", "a1", ("deny", "webkit")) == ["deny", "webkit"]
+    assert record_optional_failures(log, "2026-12-16", "b2", ("deny", "launchd")) == ["launchd"]
+    assert record_optional_failures(log, "2026-12-17", "c3", ("deny",)) == ["deny"]
+    assert log.read_text().splitlines() == [
+        "2026-12-16\tdeny\ta1",
+        "2026-12-16\twebkit\ta1",
+        "2026-12-16\tlaunchd\tb2",
+        "2026-12-17\tdeny\tc3",
+    ]
+
+
+def test_the_merge_wait_stops_only_on_a_required_failure() -> None:
+    def pr(*checks: tuple[str, str]) -> dict:
+        nodes = [{"name": name, "conclusion": conclusion} for name, conclusion in checks]
+        return {
+            "state": "OPEN",
+            "headRefOid": "a" * 40,
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": nodes}}}}]},
+        }
+
+    optional = pr(("Dependencies (cargo-deny)", "FAILURE"), (CHECK_MAC, "SUCCESS"))
+    assert judge_wait(optional, "a" * 40, REQUIRED_FALLBACK) is Wait.KEEP_WAITING
+    assert judge_wait(optional, "a" * 40) is Wait.CHECK_FAILED
+    required = pr(("Red-first check", "FAILURE"))
+    assert judge_wait(required, "a" * 40, REQUIRED_FALLBACK) is Wait.CHECK_FAILED
+    assert failed_checks(required, REQUIRED_FALLBACK) == ["Red-first check"]
+    dropped = pr((CHECK_MAC, "CANCELLED"), ("UI journeys (WebKit 1/3, axe-core, keyboard)", "CANCELLED"))
+    assert cancelled_required(dropped, REQUIRED_FALLBACK)
+    assert not cancelled_required(pr(("Service managers (launchd)", "CANCELLED")), REQUIRED_FALLBACK)
+
+
+class SafeName(unittest.TestCase):
+    def test_slashes_become_underscores(self):
+        self.assertEqual(safe_name("feat/1468-5c-hub-recover-empty"), "feat_1468-5c-hub-recover-empty")
+
+
+class Repo:
+    """A throwaway repository with a bare origin and one pushed branch, `feat/x`,
+    checked out in the worktree `.worktrees/q-x`."""
+
+    def __init__(self, base: Path) -> None:
+        self.base, self.root = base, base / "repo"
+        self.wt = self.root / ".worktrees" / "q-x"
+        subprocess.run(("git", "init", "-q", "--bare", str(base / "origin.git")), check=True)
+        subprocess.run(("git", "init", "-q", "-b", "main", str(self.root)), check=True)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+        self.git("remote", "add", "origin", str(base / "origin.git"))
+        self.git("worktree", "add", "-q", "-b", "feat/x", str(self.wt))
+        self.git("push", "-q", "origin", "main", "feat/x")
+
+    def git(self, *args: str, cwd: Path | None = None) -> None:
+        subprocess.run(("git", *args), cwd=cwd or self.root, check=True, capture_output=True)
+
+    def branches(self, where: Path) -> list[str]:
+        return subprocess.run(
+            ("git", "for-each-ref", "--format=%(refname:short)", "refs/heads"),
+            cwd=where,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    made = Repo(tmp_path)
+    monkeypatch.setattr(train, "ROOT", made.root)
+    monkeypatch.setattr(train, "BUNDLES", tmp_path / "bundles")
+    monkeypatch.setattr(train, "say", lambda _: None)
+    return made
+
+
+def test_cleanup_bundles_then_removes_the_worktree_and_both_branches(repo: Repo) -> None:
+    clean_up(repo.wt, "feat/x", 1)
+    assert (train.BUNDLES / "feat_x.bundle").is_file()
+    assert not repo.wt.exists()
+    assert "feat/x" not in repo.branches(repo.root)
+    assert "feat/x" not in repo.branches(repo.base / "origin.git")
+
+
+def test_cleanup_leaves_a_worktree_with_changes_alone(repo: Repo) -> None:
+    (repo.wt / "f").write_text("x")
+    repo.git("add", "f", cwd=repo.wt)
+    clean_up(repo.wt, "feat/x", 1)
+    assert repo.wt.exists()
+    assert "feat/x" in repo.branches(repo.root)
+    assert not (train.BUNDLES / "feat_x.bundle").exists()
+
+
+class Summary(unittest.TestCase):
+    def test_takes_the_last_tests_and_scenarios_lines(self):
+        log = "Summary [ 46s] 7424 tests run: 7424 passed\nnoise\n1465 scenarios (1465 passed)\n"
+        self.assertEqual(summary(log), "Summary [ 46s] 7424 tests run: 7424 passed | 1465 scenarios (1465 passed)")
+
+
+class Arguments(unittest.TestCase):
+    def test_coderabbit_is_asked_only_when_requested(self):
+        self.assertEqual(train.parse_args(["q-1", "q-2"]), (["q-1", "q-2"], False, False))
+
+    def test_the_flag_asks_coderabbit_for_every_pr(self):
+        self.assertEqual(train.parse_args(["--coderabbit", "q-1"]), (["q-1"], True, False))
+
+    def test_a_pr_that_fixes_main_skips_the_main_gate(self):
+        self.assertEqual(train.parse_args(["--fixes-main", "q-1", "q-2"]), (["q-1", "q-2"], False, True))
+
+    def test_no_worktree_is_refused(self):
+        self.assertIsNone(train.parse_args(["--coderabbit"]))
+        self.assertIsNone(train.parse_args(["--fixes-main"]))
+        self.assertIsNone(train.parse_args(["-h"]))
+
+
+@pytest.fixture
+def hung_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `gh` on PATH that never answers, with the gh time limit cut to 0.3 s."""
+    fake = tmp_path / "gh"
+    fake.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{train.os.environ['PATH']}")
+    monkeypatch.setattr(train, "GH_TIMEOUT_S", 0.3)
+
+
+def test_a_gh_call_that_never_answers_stops_the_train(hung_gh: None) -> None:
+    with pytest.raises(Stop, match="no answer"):
+        train.run("gh", "pr", "ready", "1")
+
+
+def test_a_gh_json_call_that_never_answers_counts_as_a_network_error(hung_gh: None) -> None:
+    assert train.gh_json("api", "graphql") is None
+
+
+def test_a_required_checks_call_that_never_answers_counts_as_not_passed(hung_gh: None) -> None:
+    assert train.required_checks_passed(1) is False
+
+
+def test_progress_also_goes_to_the_train_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "train.log"
+    monkeypatch.setattr(train, "TRAIN_LOG", log)
+    train.say("#1 ready")
+    assert "train: #1 ready" in log.read_text()
+
+
+# --- batches -------------------------------------------------------------------
+
+
+GREEN_CHECKS = [{"name": name, "bucket": "pass"} for name in REQUIRED_FALLBACK if name != "Red-first check"] + [
+    {"name": "Red-first check", "bucket": "skipping"}
+]
+
+
+def _refusals(pr=None, open_list=(), seen=(), checks=None) -> list[str]:
+    return batch_refusals(pr or _pr(), list(open_list), set(seen), GREEN_CHECKS if checks is None else checks)
+
+
+def test_a_green_open_pr_with_nothing_unread_may_join() -> None:
+    assert _refusals() == []
+
+
+@pytest.mark.parametrize(
+    ("pr", "reason"),
+    [
+        (_pr(isDraft=True), "draft"),
+        (_pr(labels=[{"name": "parked"}]), "parked"),
+        (_pr(state="CLOSED"), "closed"),
+        (_pr(baseRefName="feat/b"), "stacked"),
+        (_pr(body="Stacked on #12\n\nmore"), "stacked"),
+    ],
+)
+def test_a_pr_that_must_not_join_is_refused(pr: dict, reason: str) -> None:
+    assert any(reason in line for line in _refusals(pr))
+
+
+def test_a_pr_with_another_stacked_on_it_is_refused() -> None:
+    above = {"number": 7, "baseRefName": "feat/a"}
+    assert any("#7 stacked on it" in line for line in _refusals(open_list=[above]))
+
+
+def test_an_unread_review_refuses_until_the_train_has_said_it() -> None:
+    review = {"id": "R1", "author": {"login": "nledford"}, "state": "COMMENTED", "body": "", "commit": {"oid": H}}
+    pr = _pr(reviews={"nodes": [review]})
+    assert any("unread review by nledford" in line for line in _refusals(pr))
+    assert _refusals(pr, seen={"R1"}) == []
+
+
+def test_review_findings_on_the_head_refuse_even_when_read() -> None:
+    review = {
+        "id": "R1",
+        "author": {"login": "coderabbitai"},
+        "state": "COMMENTED",
+        "body": "## Actionable comments posted: 1",
+        "commit": {"oid": H},
+    }
+    assert any("findings" in line for line in _refusals(_pr(reviews={"nodes": [review]}), seen={"R1"}))
+
+
+def test_a_required_check_not_passed_or_missing_refuses() -> None:
+    failing = [
+        *(c for c in GREEN_CHECKS if c["name"] != "Check (macos-latest)"),
+        {"name": "Check (macos-latest)", "bucket": "fail"},
+    ]
+    assert any("'Check (macos-latest)' is fail" in line for line in _refusals(checks=failing))
+    missing = [c for c in GREEN_CHECKS if c["name"] != "Pull request title"]
+    assert any("'Pull request title' is missing" in line for line in _refusals(checks=missing))
+
+
+def test_a_behaviour_pr_needs_red_first_passed_not_skipped() -> None:
+    pr = _pr(labels=[{"name": "behaviour"}])
+    assert any("red-first" in line for line in _refusals(pr))
+    passed = [
+        c if c["name"] != "Red-first check" else {"name": "Red-first check", "bucket": "pass"} for c in GREEN_CHECKS
+    ]
+    assert _refusals(pr, checks=passed) == []
+
+
+RULES = [
+    {"type": "deletion", "parameters": None},
+    {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}},
+    {
+        "type": "required_status_checks",
+        "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": name} for name in sorted(REQUIRED_FALLBACK)],
+        },
+    },
+]
+
+
+def _rules(strict=False, methods=("squash",), names=REQUIRED_FALLBACK) -> list[dict]:
+    return [
+        RULES[0],
+        {"type": "pull_request", "parameters": {"allowed_merge_methods": list(methods)}},
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": strict,
+                "required_status_checks": [{"context": name} for name in sorted(names)],
+            },
+        },
+    ]
+
+
+def test_preflight_passes_on_todays_ruleset() -> None:
+    assert preflight_problems(_rules()) == []
+
+
+@pytest.mark.parametrize(
+    ("rules", "problem"),
+    [
+        (_rules(strict=True), "strict"),
+        (_rules(methods=("squash", "merge")), "merge methods"),
+        (_rules(names=REQUIRED_FALLBACK | {"Wasm tests (Node)"}), "required checks changed"),
+        (_rules(names=REQUIRED_FALLBACK - {"Red-first check"}), "required checks changed"),
+        ([RULES[0]], "no required status checks"),
+        (None, "no required status checks"),
+    ],
+)
+def test_preflight_refuses_when_a_setting_batching_needs_changed(rules, problem: str) -> None:
+    assert any(problem in line for line in preflight_problems(rules))
+
+
+def test_batch_arguments() -> None:
+    assert parse_batch(["2401", "#2402"]) == [2401, 2402]
+    assert parse_batch(["1"]) == [1]
+    assert parse_batch(["1", "2", "3", "4"]) is None
+    assert parse_batch(["1", "1"]) is None
+    assert parse_batch(["q-1"]) is None
+    assert parse_batch([]) is None
+
+
+def test_a_dispatch_run_gates_only_the_required_checks_it_reports() -> None:
+    gated, elsewhere = dispatch_required(REQUIRED_FALLBACK)
+    assert gated == {
+        "Check (ubuntu-latest)",
+        "Check (macos-latest)",
+        "UI journeys (Chromium, axe-core, keyboard)",
+        "Release-build tests (no default features)",
+    }
+    assert elsewhere == {"Mutation testing (changed code)", "Red-first check", "Pull request title"}
+
+
+def test_plan_keeps_the_order_and_sends_conflicting_prs_to_land_singly() -> None:
+    assert plan_batch([1, 2, 3], set(), set()) == ([1, 2, 3], [])
+    assert plan_batch([1, 2, 3], set(), {frozenset((1, 2))}) == ([1, 3], [2])
+    assert plan_batch([1, 2, 3], {1}, set()) == ([2, 3], [1])
+    assert plan_batch([1, 2], set(), {frozenset((1, 2))}) == ([], [1, 2])
+
+
+def test_a_build_conflict_keeps_a_batch_only_of_two_or_more() -> None:
+    a, b, c = (Member(n, f"t{n}", H, f"b{n}") for n in (1, 2, 3))
+    assert split_on_conflict([a, b, c], 2) == ([a, b], [c])
+    assert split_on_conflict([a, b, c], 1) == ([], [a, b, c])
+
+
+def test_merge_gate_head_change_aborts_before_a_moved_main_rebuilds() -> None:
+    assert merge_gate({1: "a"}, {1: "a"}, "m", "m") is Gate.MERGE
+    assert merge_gate({1: "a"}, {1: "a"}, "m", "m2") is Gate.MAIN_MOVED
+    assert merge_gate({1: "a"}, {1: "b"}, "m", "m2") is Gate.HEAD_CHANGED
+    assert merge_gate({1: "a"}, {1: None}, "m", "m") is Gate.HEAD_CHANGED
+
+
+def test_landed_verdict() -> None:
+    assert landed_verdict("p", "t", "p", "t") is Landed.OK
+    assert landed_verdict("q", "t", "p", "t") is Landed.MAIN_MOVED
+    assert landed_verdict("p", "u", "p", "t") is Landed.TREE_DIFFERS
+
+
+def test_merge_refusal_rereads_open_draft_parked_and_head() -> None:
+    assert merge_refusal(_pr(), H) is None
+    assert "draft" in (merge_refusal(_pr(isDraft=True), H) or "")
+    assert "parked" in (merge_refusal(_pr(labels=[{"name": "parked"}]), H) or "")
+    assert "merged" in (merge_refusal(_pr(state="MERGED"), H) or "")
+    assert "head moved" in (merge_refusal(_pr(headRefOid="x" * 40), H) or "")
+
+
+@pytest.mark.parametrize(
+    ("lanes_", "failed", "candidate"),
+    [
+        (
+            {1: {"docs-only": "false", "ui": "false"}, 2: {"docs-only": "false", "ui": "true"}},
+            ("UI journeys (Chromium 2/3, axe-core, keyboard)",),
+            2,
+        ),
+        ({1: {"docs-only": "false"}, 2: {"docs-only": "true"}}, ("Check (ubuntu-latest)",), 1),
+        ({1: {"docs-only": "true"}, 2: {"docs-only": "false"}}, ("Release-build tests (no default features)",), 2),
+        ({1: {"docs-only": "false"}, 2: {"docs-only": "false"}}, ("Check (ubuntu-latest)",), 1),
+        ({1: {"docs-only": "true"}, 2: {"docs-only": "false"}}, (), 1),
+        (
+            {
+                1: {"docs-only": "false", "service": "false"},
+                2: {"docs-only": "false", "service": "true"},
+                3: {"docs-only": "false", "service": "true"},
+            },
+            ("Service managers (launchd)",),
+            1,
+        ),
+    ],
+)
+def test_bisect_retests_the_one_member_that_changed_the_failing_lane_else_the_first(lanes_, failed, candidate) -> None:
+    assert bisect_candidate(sorted(lanes_), lanes_, failed) == candidate
+
+
+def test_bisect_verdict() -> None:
+    assert bisect_verdict([1, 2], 1, alone_green=False) == BisectVerdict(1, (), None)
+    assert bisect_verdict([1, 2], 1, alone_green=True) == BisectVerdict(2, (), 1)
+    assert bisect_verdict([1, 2, 3], 2, alone_green=True) == BisectVerdict(None, (1, 3), 2)
+
+
+def test_a_failed_read_is_retried_never_a_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "READ_RETRY_S", 0)
+    answers = iter([None, None, {"state": "OPEN"}])
+    assert read_retrying("#1", lambda: next(answers)) == {"state": "OPEN"}
+    with pytest.raises(Stop, match="nothing was counted as red"):
+        read_retrying("#1", lambda: None, deadline_s=0)
+
+
+@pytest.fixture
+def receipt(tmp_path: Path) -> Receipt:
+    return Receipt(tmp_path / "receipts" / "r.json", {})
+
+
+G, R, A = CIVerdict.GREEN, CIVerdict.RED, CIVerdict.ABANDONED
+
+
+def test_a_green_batch_merges_in_order_and_gates_only_its_last_commit(receipt: Receipt) -> None:
+    ops = FakeOps([G])
+    land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.merged == [1, 2]
+    data = train.json.loads(receipt.path.read_text())
+    assert data["outcome"] == "landed"
+    assert data["gated"] == [{"commit": "sq2", "tree": "t1+2@m1", "run_id": 1, "run_kind": "workflow_dispatch"}]
+    assert data["ungated"] == [{"pr": 1, "commit": "sq1", "why": train.UNGATED}]
+    assert [m["verdict"] for m in data["merges"]] == ["ok", "ok"]
+    assert data["attempts"][0]["combined_tree"] == "t1+2@m1"
+    assert ops.finished == [(1, True)]
+
+
+def test_main_moved_during_the_run_rebuilds_and_retests_before_any_merge(receipt: Receipt) -> None:
+    def move(ops, run):
+        if run == 1:
+            ops.main = "m2"
+
+    ops = FakeOps([G, G], on_ci=move)
+    land_batch(_members(1, 2), [], ops, receipt)
+    assert [base for base, _ in ops.builds] == ["m1", "m2"]
+    assert ops.runs == 2
+    assert ops.finished[0] == (1, False)
+    assert ops.merged == [1, 2]
+    assert receipt.data["gated"][0]["tree"] == "t1+2@m2"
+
+
+def test_main_that_keeps_moving_stops_without_merging(receipt: Receipt) -> None:
+    def move(ops, run):
+        ops.main = f"m{run + 1}"
+
+    ops = FakeOps([G] * (train.MAX_REBUILDS + 1), on_ci=move)
+    with pytest.raises(Stop, match="no mergeable green run"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.merged == []
+
+
+def test_a_head_changed_during_the_run_aborts_with_nothing_merged(receipt: Receipt) -> None:
+    def push(ops, run):
+        ops.heads_now[2] = "x" * 40
+
+    ops = FakeOps([G], on_ci=push)
+    with pytest.raises(Stop, match="head changed"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.merged == []
+    assert ops.finished == [(1, False)]
+    assert receipt.data["gated"] == []
+
+
+def test_an_abandoned_run_rebuilds_and_never_merges_on_it(receipt: Receipt) -> None:
+    ops = FakeOps([A, G])
+    land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.runs == 2
+    assert [a["result"] for a in receipt.data["attempts"]] == ["abandoned", "green"]
+    assert receipt.data["gated"][0]["run_id"] == 2
+
+
+@pytest.mark.parametrize("wrong", [1, 2])
+def test_a_tree_mismatch_after_a_merge_stops_and_nothing_is_gated(receipt: Receipt, wrong: int) -> None:
+    ops = FakeOps([G], wrong={wrong})
+    with pytest.raises(Stop, match="differs from the tested one"):
+        land_batch(_members(1, 2, 3), [], ops, receipt)
+    assert ops.merged == list(range(1, wrong + 1))
+    assert receipt.data["outcome"] == "prefix-landed"
+    assert receipt.data["gated"] == []
+    assert [u["pr"] for u in receipt.data["ungated"]] == list(range(1, wrong + 1))
+    assert ops.finished == [(1, False)]
+
+
+def test_main_moved_mid_batch_stops_before_the_next_merge(receipt: Receipt) -> None:
+    ops = FakeOps([G])
+    original = ops.merge
+
+    def merge_then_someone_pushes(member):
+        commit = original(member)
+        if member.number == 1:
+            ops.main = "other"
+        return commit
+
+    ops.merge = merge_then_someone_pushes
+    with pytest.raises(Stop, match="main moved to other"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.merged == [1]
+    assert receipt.data["ungated"][0]["why"] == train.UNGATED
+
+
+def test_a_pr_parked_before_its_merge_stops_and_leaves_it_for_the_next_batch(receipt: Receipt) -> None:
+    ops = FakeOps([G])
+    ops.rereads[2] = _pr(number=2, headRefOid="2" * 40, labels=[{"name": "parked"}])
+    with pytest.raises(Stop, match="#2 was parked"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.merged == [1]
+    assert receipt.data["outcome"] == "prefix-landed"
+
+
+def test_a_build_conflict_falls_back_to_single_prs_in_order(receipt: Receipt) -> None:
+    ops = FakeOps([], conflict_at=1)
+    single = _members(3)
+    land_batch(_members(1, 2), single, ops, receipt)
+    assert ops.runs == 0
+    assert ops.single == [1, 2, 3]
+    assert receipt.data["outcome"] == "single"
+
+
+def test_a_red_batch_retests_the_suspect_alone_and_lands_it_when_green(receipt: Receipt) -> None:
+    lanes_ = {1: {"docs-only": "true"}, 2: {"docs-only": "false"}}
+    ops = FakeOps([R, G], lanes_=lanes_)
+    with pytest.raises(Stop, match="#1 fails, alone or with #2"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.builds == [("m1", (1, 2)), ("m1", (2,))]
+    assert ops.merged == [2]
+    assert receipt.data["bisect"]["retested"] == 2
+    assert receipt.data["outcome"] == "red"
+    assert receipt.data["gated"][0]["commit"] == "sq2"
+
+
+def test_a_red_batch_whose_first_pr_fails_alone_merges_nothing(receipt: Receipt) -> None:
+    ops = FakeOps([R, R])
+    with pytest.raises(Stop, match="#1 fails alone"):
+        land_batch(_members(1, 2, 3), [], ops, receipt)
+    assert ops.merged == []
+    assert receipt.data["bisect"]["culprit"] == 1
+
+
+def test_a_dry_run_dispatches_and_merges_nothing(receipt: Receipt) -> None:
+    ops = FakeOps([], dry_run=True)
+    land_batch(_members(1, 2), _members(3), ops, receipt)
+    assert ops.runs == 0
+    assert ops.merged == []
+    assert ops.single == []
+    assert receipt.data["outcome"] == "dry-run"
+    assert receipt.data["attempts"][0]["result"] == "dry-run"
+
+
+def test_a_single_pr_containing_mains_tip_merges_directly(receipt: Receipt) -> None:
+    ops = FakeOps([])
+    ops.contains_tip = True
+    ops.heads_now[4] = "4" * 40
+    land_one(_members(4)[0], ops, receipt)
+    assert ops.merged == [4] and ops.single == []
+    assert receipt.data["gated"][0]["run_kind"] == "pull_request"
+
+
+def test_a_single_pr_behind_main_takes_the_single_pr_train(receipt: Receipt) -> None:
+    ops = FakeOps([])
+    land_one(_members(4)[0], ops, receipt)
+    assert ops.merged == [] and ops.single == [4]
+
+
+class GitRepo:
+    """A repository whose main has two files, with PR commits made on branches."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        subprocess.run(("git", "init", "-q", "-b", "main", str(root)), check=True)
+        (root / "f.txt").write_text("one\ntwo\n")
+        (root / "g.txt").write_text("g\n")
+        self.base = self.commit("base")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ("git", "-c", "user.name=t", "-c", "user.email=t@t", *args),
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def commit(self, message: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def pr(self, name: str, path: str, text: str) -> str:
+        self.git("checkout", "-q", "-b", name, self.base)
+        (self.root / path).write_text(text)
+        head = self.commit(name)
+        self.git("checkout", "-q", "main")
+        return head
+
+
+def test_pairwise_conflicts_come_from_merge_tree_with_no_checkout(tmp_path: Path) -> None:
+    repo = GitRepo(tmp_path / "r")
+    heads = {
+        1: repo.pr("a", "f.txt", "uno\ntwo\n"),
+        2: repo.pr("b", "f.txt", "eins\ntwo\n"),
+        3: repo.pr("c", "g.txt", "G\n"),
+    }
+    with_main, pairs = conflicts(repo.base, heads, repo.root)
+    assert with_main == set()
+    assert pairs == {frozenset((1, 2))}
+    assert plan_batch([1, 2, 3], with_main, pairs) == ([1, 3], [2])
+
+
+def test_the_combined_build_squashes_each_pr_and_stops_at_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = GitRepo(tmp_path / "r")
+    monkeypatch.setattr(train, "ROOT", repo.root)
+    for key, value in (
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@t"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@t"),
+    ):
+        monkeypatch.setenv(key, value)
+    a, b, c = repo.pr("a", "f.txt", "uno\ntwo\n"), repo.pr("b", "f.txt", "eins\ntwo\n"), repo.pr("c", "g.txt", "G\n")
+    wt = repo.root / ".worktrees" / "train-batch"
+    train.git("worktree", "add", "-q", "--detach", str(wt), repo.base, cwd=repo.root)
+    built = build_combined(wt, repo.base, [Member(1, "Fix f", a, "a"), Member(3, "Fix g", c, "c")])
+    assert repo.git("log", "--format=%s", f"{repo.base}..{built.commit}").splitlines() == ["Fix g (#3)", "Fix f (#1)"]
+    assert (wt / "f.txt").read_text() == "uno\ntwo\n" and (wt / "g.txt").read_text() == "G\n"
+    assert built.steps[0][1] == train.squash_tree(repo.base, a, repo.root)
+    with pytest.raises(Conflict) as conflict:
+        build_combined(wt, repo.base, [Member(1, "Fix f", a, "a"), Member(2, "Other f", b, "b")])
+    assert conflict.value.index == 1
+    assert train.git("status", "--porcelain", cwd=wt).stdout == ""
+
+
+SHA = "a" * 40
+
+
+def test_no_runner_capacity_reruns_after_a_backoff_and_goes_on_once_it_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub(monkeypatch, [(_green_run(_no_runner(7)), "failure"), (_green_run(), "success")])
+    gh.annotations[7] = _capacity_notes()
+    train.await_main_green(SHA, 12)
+    first_backoff = train.CAPACITY_BACKOFF_MIN[0]
+    assert len(gh.reruns) == 1
+    assert gh.reruns[0] >= first_backoff * 60
+    assert (
+        f"GitHub had no macos-latest runner for {CHECK_MAC} on {SHA[:9]} (capacity); "
+        f"rerun 1 of {train.CAPACITY_RERUNS} in {first_backoff} min"
+    ) in gh.said
+    assert set(gh.annotations_read) == {7}
+
+
+def test_no_runner_capacity_past_the_cap_stops_naming_the_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    cap = train.CAPACITY_RERUNS
+    gh = FakeGitHub(monkeypatch, [(_green_run(_no_runner(100 + n)), "failure") for n in range(cap + 1)])
+    for n in range(cap + 1):
+        gh.annotations[100 + n] = _capacity_notes()
+    with pytest.raises(Stop, match="capacity") as stop:
+        train.await_main_green(SHA, 12)
+    assert f"{cap} capacity reruns" in str(stop.value)
+    assert len(gh.reruns) == cap
+    waited = [later - earlier for earlier, later in zip([0.0, *gh.reruns], gh.reruns, strict=False)]
+    assert all(gap >= minutes * 60 for gap, minutes in zip(waited, train.CAPACITY_BACKOFF_MIN, strict=True))
+    assert [line for line in gh.said if "(capacity)" in line] == [
+        f"GitHub had no macos-latest runner for {CHECK_MAC} on {SHA[:9]} (capacity); "
+        f"rerun {k} of {cap} in {minutes} min"
+        for k, minutes in enumerate(train.CAPACITY_BACKOFF_MIN, 1)
+    ]
+
+
+def test_a_never_started_job_with_no_capacity_annotation_is_rerun_once_then_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stuck = _queued(30)
+    gh = FakeGitHub(monkeypatch, [(_green_run(stuck), "failure"), (_green_run(stuck), "failure")])
+    with pytest.raises(Stop, match=r"again never started .* rerun it by hand"):
+        train.await_main_green(SHA, 12)
+    assert gh.reruns == [0.0]
+    assert gh.annotations_read == []
+
+
+def test_a_required_ci_check_with_no_feeders_entry_waits_until_it_is_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A check the CI workflow reports, missing from [ci.feeders], isn't
+    passed by its absence; one another workflow reports isn't waited for."""
+    monkeypatch.setattr(train, "CI_FEEDERS", {})
+    monkeypatch.setattr(train, "CI_SHARDS", {})
+    monkeypatch.setattr(train, "OTHER_WORKFLOW_CHECKS", frozenset({"Pull request title"}))
+    required = frozenset({"Lint", "Tests", "Pull request title"})
+    assert judge_jobs([_job("Lint")], required).ci is MainCI.PENDING
+    assert judge_jobs([_job("Lint"), _job("Tests")], required).ci is MainCI.GREEN
+
+
+def test_a_failed_required_job_with_no_shards_isnt_excused_by_another_jobs_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a check's own shards excuse its failure: a failing check with no
+    feeders entry is red even while another required job was dropped."""
+    monkeypatch.setattr(train, "CI_FEEDERS", {})
+    monkeypatch.setattr(train, "CI_SHARDS", {})
+    monkeypatch.setattr(train, "OTHER_WORKFLOW_CHECKS", frozenset())
+    jobs = [_job("Lint", conclusion="failure"), _dropped("Tests", 9)]
+    assert judge_jobs(jobs, frozenset({"Lint", "Tests"}), {9}, NOW, True).ci is MainCI.RED
+
+
+def test_a_nameless_failed_job_is_an_optional_failure_even_beside_an_ignored_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(train, "IGNORED_JOBS", ("X",))
+    jobs = [*_green_run(), {"status": "completed", "conclusion": "failure"}]
+    assert judge_jobs(jobs, REQUIRED_FALLBACK).optional_failures == ("?",)
+
+
+def test_required_names_reads_the_rules_once_and_falls_back_to_the_configured_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said: list[str] = []
+    asked: list[tuple[str, ...]] = []
+    monkeypatch.setattr(train, "say", said.append)
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "gh_json", lambda *args: asked.append(args) or [])
+    assert train.required_names() == REQUIRED_FALLBACK
+    assert train.required_names() == REQUIRED_FALLBACK
+    assert asked == [("api", f"repos/{train.CONFIG.repo}/rules/branches/{train.MAIN}")]
+    assert said == [f"the rules API gave no required checks; using {train.CONFIG.source}'s list"]
+
+
+def test_required_names_takes_the_rules_when_they_name_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Lint"}]}}]
+    monkeypatch.setattr(train, "say", said.append)
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "REQUIRED_FALLBACK", frozenset())
+    monkeypatch.setattr(train, "gh_json", lambda *args: rules)
+    assert (train.required_names(), said) == (frozenset({"Lint"}), [])
+
+
+def test_required_names_stops_with_no_rules_and_no_configured_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "REQUIRED_FALLBACK", frozenset())
+    monkeypatch.setattr(train, "gh_json", lambda *args: None)
+    with pytest.raises(Stop) as stopped:
+        train.required_names()
+    assert str(stopped.value) == (
+        f"the rules API gave no required checks and {train.CONFIG.source} lists none in [ci] required"
+    )
+
+
+@pytest.mark.parametrize("status", ["in_progress", "completed"])
+def test_dropping_a_combined_run_cancels_it_and_waits_only_until_it_ends(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """A run still going is canceled and seen to end at once; a finished one
+    refuses the cancel, which isn't a failure."""
+    from train_fakes import FakeGitHub
+
+    gh = FakeGitHub(monkeypatch)
+    gh.dispatch("train/x")
+    gh.dispatched[100]["status"] = status
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = 100
+    ops.drop("train/x")
+    assert ("gh", "run", "cancel", "100") in gh.calls
+    assert ("gh", "run", "view", "100", "--json", "status") in gh.calls
+    assert (gh.dispatched[100]["status"], gh.clock.monotonic(), ops.live) == ("completed", 0, {})
+    assert gh.said[-1].startswith("couldn't delete train/x: ")

@@ -1,0 +1,119 @@
+# Every job runs the same `just` recipes developers and agents run locally
+# (Justfile), so a recipe that passes there passes here.
+#
+# Once the repository is public, a ruleset on main will require these jobs by
+# name: Lint, Tests, Mutation testing (changed code), Build wheel, and
+# pr-title.yml's Pull request title. Renaming one would then block every
+# merge until the ruleset changes with it.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # merge-train dispatches this workflow on a batch's combined tree.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its superseded run; runs on main and
+# dispatched runs each finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The installer pins just itself, so every job runs the same version.
+  JUST_VERSION: "1.59.0"
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      # install-action doesn't list actionlint: a pinned, checksummed tarball.
+      - run: scripts/install-actionlint.sh
+      - run: uv sync --locked
+      - run: just fmt-check
+      - run: just lint
+      - run: just lint-workflows
+
+  test:
+    name: Tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      - run: uv sync --locked
+      - run: just test-unit
+      - run: just test-integration
+      - run: just test-features
+
+  # mutmut on the functions the pull request changed. A job of its own, so the
+  # required check below reports even when this one is skipped.
+  mutants-run:
+    name: Mutation testing (run)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge base with main, for `just mutants origin/main`.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      - run: uv sync --locked
+      - run: just mutants origin/main --max-children 4
+
+  # The required check: passes when the run passed, or wasn't needed (a push
+  # to main or a dispatched run); fails on anything else, a cancel included.
+  mutants:
+    name: Mutation testing (changed code)
+    needs: [mutants-run]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.mutants-run.result }}
+        run: |
+          echo "mutation testing: $RESULT"
+          [ "$RESULT" = success ] || [ "$RESULT" = skipped ]
+
+  build:
+    name: Build wheel
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      - run: just build
+      # The wheel's own self-test, from outside the checkout, as a user runs it.
+      - working-directory: ${{ runner.temp }}
+        env:
+          DIST: ${{ github.workspace }}/dist
+        run: uvx --from "$(ls "$DIST"/*.whl)" merge-train run --test

@@ -1,0 +1,79 @@
+# merge-train
+
+Lands a GitHub repository's pull requests one at a time, or in batches of up to three verified together, with guards learned from real incidents:
+
+- the PR number comes from the branch, never typed;
+- the branch is rebased onto the base branch and passes the project's local gate before it is pushed, with a lease on GitHub's head;
+- each PR waits for CI on the main commit it was tested on, so the next one never builds on a red main; only the ruleset's required checks count;
+- a required job GitHub never started is rerun (for want of a runner, after a growing wait, up to a cap);
+- a merge is pinned to the tested head, and main's tree must equal the tested tree after it;
+- at most a configured number of open PRs count (parked ones don't), and reviews and failed checks are said once.
+
+A batch squashes its PRs onto main in a worktree, runs the local gate and a dispatched CI run on the combined tree, then merges each PR pinned to its tested head; main moving meanwhile rebuilds and retests, and a red batch retests one PR alone. Each batch leaves a JSON receipt.
+
+## Install
+
+```sh
+uv tool install git+https://github.com/nledford/merge-train
+```
+
+Python 3.15 or later; no runtime dependencies. It shells out to `git`, `gh` (logged in), `uvx`, your project's gate commands, and, for reviews, `coderabbit`, `omp`, `jq` and `flock`.
+
+## Configuration
+
+merge-train reads `merge-train.toml` from `$TRAIN_CONFIG`, else `$TRAIN_STATE_DIR/merge-train.toml`, else `./merge-train.toml`. [`examples/merge-train.toml`](examples/merge-train.toml) documents every key; a minimal file names the repository, the checkout and the local gate:
+
+```toml
+[repository]
+owner = "your-account"
+name = "your-project"
+
+[paths]
+root = "/path/to/your-project"
+
+[ci]
+required = ["Lint", "Tests", "Pull request title"]
+
+[gates]
+quick = ["just", "verify"]
+```
+
+The file is checked once at start: an unknown key, a wrong type or a check named outside `[ci] required` stops it with the file and the key. `$TRAIN_STATE_DIR` overrides `[paths] state_dir`, which holds `heavy.lock`, `state/` (the train log, `seen-reviews.json`, `batch.lock`, `receipts/`, `coderabbit.lock`), `verify/`, `bundles/` and the gate's logs.
+
+## Commands
+
+|Command|Does|
+|---|---|
+|`merge-train run [--coderabbit] [--fixes-main] WORKTREE...`|Lands each worktree's PR in turn|
+|`merge-train run --batch [--dry-run] PR [PR [PR]]`|Lands up to three PRs as one tested batch|
+|`merge-train run --test`|The shipped tests (unit, integration and features) against the installed package; needs no configuration|
+|`merge-train open-pr --worktree W --body-file F …`|Opens a worktree's PR as a draft, within the open-PR slots|
+|`merge-train verify WORKTREE …`|Runs the local checks on a worktree under the heavy-check lock (its steps are a Rust workspace's recipes for now)|
+|`merge-train cr-wait wait` / `limited FILE`|Waits for a free CodeRabbit review; tells a rate-limited one|
+|`merge-train review WORKTREE CONTEXT [BASE]`|CodeRabbit's local review and, with `SECOND_REVIEW=1`, the second review|
+|`merge-train second-review WORKTREE BASE CONTEXT [MODEL] [CAP]`|A second adversarial review by another model, through `omp`|
+
+Every progress line starts with the command's name (`train: `); `train: STOP` means it stopped and the rest didn't run. `python -m merge_train …` works the same way.
+
+## Development
+
+Every workflow is a [`just`](https://just.systems) recipe, and CI runs the same ones; `just` lists them.
+
+|Recipe|Does|
+|---|---|
+|`just setup`|Installs the locked dev tools and the git hooks in `.githooks/`|
+|`just fmt`, `just fmt-check`|Formats the code; checks it is formatted|
+|`just lint`, `just lint-workflows`|ruff's lints and formatting check, and ty's type check; actionlint on the workflows|
+|`just test-unit`, `test-integration`, `test-features`|The decisions with a fake GitHub; real git in throwaway repositories; the rules as Given/When/Then scenarios (pytest-bdd)|
+|`just test`|All three suites|
+|`just mutants [base]`, `just mutants-full`|mutmut on the lines changed since `base` (default `origin/main`), against `mutants-baseline.txt`; on everything|
+|`just red-first [base]`|Checks a behavior branch's first commit is a `test:` commit whose tests fail|
+|`just check-pr-title TITLE`|Checks a title is a Conventional Commit|
+|`just verify`|`fmt-check`, `lint`, `test` and `build`: run before a push|
+|`just build`, `just install`|Builds the wheel and sdist into `dist/`; installs the wheel as the `merge-train` tool|
+
+How to contribute (test first, commits, pull requests) is in [AGENTS.md](AGENTS.md), written for people and agents alike.
+
+## License
+
+[Apache-2.0](LICENSE). Copyright 2026 Nathaniel Ledford.

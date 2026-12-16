@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# The subject must be a Conventional Commit (`just check-pr-title`), since a
+# squash merge's subject is the PR title written the same way. Fixup and
+# squash commits pass, since they're folded away before review, and so do
+# git's own subjects for a merge and a revert, which never reach main alone.
+set -euo pipefail
+subject=$(head -n 1 "$1")
+case $subject in
+  fixup!* | squash!* | amend!* | "Merge "* | "Revert \""*) exit 0 ;;
+esac
+exec just check-pr-title "$subject"

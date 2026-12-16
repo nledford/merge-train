@@ -1,0 +1,44 @@
+# The red-first check (`just red-first`) on a pull request labeled
+# `behavior`: its first commit is a `test:` commit whose tests fail at run
+# time (AGENTS.md, "How to work"). Without the label the job is skipped,
+# which a required check counts as passing.
+#
+# A workflow of its own so that adding or removing the label reruns it.
+name: Red-first
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: red-first-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  JUST_VERSION: "1.59.0"
+
+jobs:
+  red-first:
+    name: Red-first check
+    if: contains(github.event.pull_request.labels.*.name, 'behavior')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The branch's commits back to its merge base with main.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      - run: uv sync --locked
+      # The pull request's own commits: checkout makes a merge commit on top.
+      - env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: git checkout -q --detach "$HEAD_SHA"
+      - run: just red-first origin/main
