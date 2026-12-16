@@ -25,12 +25,17 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(("git", *args), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def snapshot(folder: Path) -> dict[str, tuple[int, int]]:
-    """Every file under `folder`, with its size and modification time."""
+def snapshot(folder: Path) -> dict[str, tuple[str, int, int]]:
+    """Every file and folder under `folder`, `folder` included, with its
+    kind, size and modification time: a folder made, removed or written in
+    shows as a change."""
     return {
-        str(path.relative_to(folder)): (path.stat().st_size, path.stat().st_mtime_ns)
-        for path in folder.rglob("*")
-        if path.is_file()
+        str(path.relative_to(folder)): (
+            "dir" if path.is_dir() else "file",
+            path.stat().st_size,
+            path.stat().st_mtime_ns,
+        )
+        for path in (folder, *folder.rglob("*"))
     }
 
 
@@ -48,15 +53,26 @@ def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
     git(checkout, "add", "-A")
     git(checkout, "commit", "-q", "-m", "base")
     git(checkout, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/train/x")
+    # The root named through a link, the state dir outside it: the train's
+    # worktrees (resolved by the configuration) then lie outside the root as
+    # written, and both folders must move on their own, not with the root.
+    link, state = tmp_path / "link", tmp_path / "state"
+    link.symlink_to(checkout, target_is_directory=True)
+    state.mkdir()
     suite_config = (TESTS / "merge-train.toml").read_text()
-    assert 'root = "."' in suite_config
+    for line in ('root = "."', 'state_dir = ".worktrees/scratch"'):
+        assert line in suite_config
     toml = tmp_path / "merge-train.toml"
-    toml.write_text(suite_config.replace('root = "."', f"root = {str(checkout)!r}"))
-    before = snapshot(origin), snapshot(checkout)
+    toml.write_text(
+        suite_config.replace('root = "."', f"root = {str(link)!r}").replace(
+            'state_dir = ".worktrees/scratch"', f"state_dir = {str(state)!r}"
+        )
+    )
+    before = snapshot(origin), snapshot(checkout), snapshot(state)
 
     done = subprocess.run(
         (
-            *(sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", str(TESTS)),
+            *(sys.executable, "-m", "pytest", "-q", "-x", "-rs", "-p", "no:cacheprovider", str(TESTS)),
             *("--basetemp", str(tmp_path / "inner")),
         ),
         cwd=tmp_path,
@@ -69,8 +85,11 @@ def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
     )
 
     assert git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/train/x") == "refs/heads/train/x"
-    assert (snapshot(origin), snapshot(checkout)) == before
+    assert (snapshot(origin), snapshot(checkout), snapshot(state)) == before
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-2000:]
+    # The nested suite read this configuration: the docs check looked for
+    # Ladderback's docs in its root, and found none.
+    assert f"no Ladderback checkout at {link}: " in done.stdout, done.stdout[-4000:]
 
 
 def test_no_folder_the_package_uses_is_a_configured_one(configured: Config) -> None:
