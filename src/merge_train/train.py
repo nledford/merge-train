@@ -35,7 +35,10 @@ Guards, each from an incident on 2026-12-06:
 Required checks only (CI audit option A, 2026-12-16): main's CI and the PR's
 checks gate on the ruleset's required checks (read once per run from the
 rules API, §13.8's list as fallback) and the jobs they need. A required job
-GitHub never started is rerun once; an optional one is ignored. A failed
+GitHub never started is rerun once; an optional one is ignored. One GitHub
+canceled for want of a runner (its not-acquired annotation; macOS arm64
+capacity ran out on 2026-12-16) is rerun up to `CAPACITY_RERUNS` times,
+after `CAPACITY_BACKOFF_MIN`'s waits, before the train stops. A failed
 optional job on main is said and appended to
 state/main-optional-failures.log, once per job name per day, to be filed.
 
@@ -538,9 +541,15 @@ CI_FEEDERS: dict[str, tuple[str, ...]] = {
     "UI journeys (Chromium, axe-core, keyboard)": ("Changed paths", "UI build", "UI journeys (Chromium "),
     "Mutation testing (changed code)": ("Changed paths", "Mutation testing (shard "),
 }
-# The start of the annotation GitHub puts on a job it canceled unstarted
-# (scripts/rerun-never-started.ts's NOT_ACQUIRED).
-NOT_ACQUIRED = "The job was not acquired by Runner"
+# Part of the annotation GitHub puts on a job it canceled unstarted, for want
+# of a runner (scripts/rerun-never-started.ts's NOT_ACQUIRED).
+NOT_ACQUIRED = "not acquired by Runner"
+# Reruns of one CI run for a required job GitHub never started: once for any
+# reason; for want of a runner (GitHub out of macOS arm64 capacity on
+# 2026-12-16), up to CAPACITY_RERUNS times, each after the next wait here.
+ORDINARY_RERUNS = 1
+CAPACITY_RERUNS = 5
+CAPACITY_BACKOFF_MIN = (5, 10, 20, 40, 60)
 # A job still queued this long has no runner coming (started macOS jobs
 # queued 23 min at p99 in the 2026-12 audit; GitHub drops one at 15 to 32).
 QUEUED_LIMIT_S = 25 * 60
@@ -606,12 +615,14 @@ class JobsVerdict:
     checks alone; `dropped` names the gating jobs GitHub never started (each
     needs a rerun, so the verdict waits); `optional_failures` the failed jobs
     no required check needs, which never stop the train; `attempt` the run
-    attempt the jobs belong to."""
+    attempt the jobs belong to; `capacity` the (job, runner label) pairs when
+    every job GitHub never started was canceled for want of a runner."""
 
     ci: MainCI
     dropped: tuple[str, ...] = ()
     optional_failures: tuple[str, ...] = ()
     attempt: int = 0
+    capacity: tuple[tuple[str, str], ...] = ()
 
 
 def judge_jobs(
@@ -627,7 +638,14 @@ def judge_jobs(
     not red (rerun-never-started.ts's excuse). A required check ci.yml reports
     that isn't listed yet waits, unless the run is done and it never will be."""
     gating = [j for j in jobs if gates(j.get("name") or "", required)]
-    dropped = [j.get("name") or "?" for j in gating if never_started(j, set(not_acquired), now)]
+    unstarted = [j for j in gating if never_started(j, set(not_acquired), now)]
+    dropped = [j.get("name") or "?" for j in unstarted]
+    no_runner = tuple(
+        (j.get("name") or "?", "/".join(j.get("labels") or []) or "hosted")
+        for j in unstarted
+        if (j.get("conclusion") or "").lower() == "cancelled"
+    )
+    capacity = no_runner if len(no_runner) == len(unstarted) else ()
     optional_failures = tuple(
         j.get("name") or "?"
         for j in jobs
@@ -646,7 +664,7 @@ def judge_jobs(
         return JobsVerdict(MainCI.RED, tuple(dropped), optional_failures, attempt)
     dropped_all = tuple(dict.fromkeys([*dropped, *(j.get("name") or "?" for j in failing)]))
     if dropped_all:
-        return JobsVerdict(MainCI.PENDING, dropped_all, optional_failures, attempt)
+        return JobsVerdict(MainCI.PENDING, dropped_all, optional_failures, attempt, capacity)
     listed = {j.get("name") for j in jobs}
     missing = [name for name in CI_FEEDERS if name in required and name not in listed]
     if not gating or (missing and not run_done):
@@ -660,17 +678,20 @@ class Rerun(enum.Enum):
     WAIT = "wait for the run to end"
     RERUN = "rerun the failed jobs"
     SEEN = "the rerun hasn't shown yet"
-    STOP = "dropped again after the train's rerun"
+    STOP = "dropped again after the train's last rerun"
 
 
-def rerun_step(run_done: bool, attempt: int, reran_attempt: int | None) -> Rerun:
+def rerun_step(run_done: bool, attempt: int, reran_attempt: int | None, reruns_left: int) -> Rerun:
     """What to do about a required job GitHub never started, in a run at
-    `attempt`: GitHub reruns only a finished run; the train reruns each run
-    once (`reran_attempt` is the attempt it reran, None if none), and a drop
-    in a later attempt stops it rather than wait out the deadline."""
-    if reran_attempt is not None:
-        return Rerun.STOP if attempt > reran_attempt and run_done else Rerun.SEEN
-    return Rerun.RERUN if run_done else Rerun.WAIT
+    `attempt`: GitHub reruns only a finished run; `reran_attempt` is the
+    attempt the train last reran (None if none), and a drop in a later
+    attempt reruns again while `reruns_left` allows, else stops the train
+    rather than wait out the deadline."""
+    if reran_attempt is not None and not (attempt > reran_attempt and run_done):
+        return Rerun.SEEN
+    if not run_done:
+        return Rerun.WAIT
+    return Rerun.RERUN if reran_attempt is None or reruns_left > 0 else Rerun.STOP
 
 
 def record_optional_failures(log: Path, day: str, sha: str, names: tuple[str, ...]) -> list[str]:
@@ -964,7 +985,19 @@ def required_names() -> frozenset[str]:
     return _required
 
 
-_rerun: dict[int, int] = {}  # run id → the attempt this train reran: once per run
+@dataclass
+class Reruns:
+    """The train's reruns of one CI run: the attempt it last reran (None if
+    none), how many for any reason and how many for want of a runner, and
+    when (`time.monotonic()`) the next capacity rerun is due, once set."""
+
+    attempt: int | None = None
+    ordinary: int = 0
+    capacity: int = 0
+    due: float | None = None
+
+
+_reruns: dict[int, Reruns] = {}  # run id → the train's reruns of it
 _said: set[tuple[str, str]] = set()  # (commit, line) already said
 
 
@@ -992,26 +1025,54 @@ def read_jobs(run: dict, required: frozenset[str]) -> tuple[list[dict], JobsVerd
     not_acquired: set[int] = set()
     for job_id in dropped_candidates(jobs, required):
         notes = gh_json("api", f"repos/{'/'.join(REPO)}/check-runs/{job_id}/annotations")
-        if isinstance(notes, list) and any((n.get("message") or "").startswith(NOT_ACQUIRED) for n in notes):
+        if isinstance(notes, list) and any(NOT_ACQUIRED in (n.get("message") or "") for n in notes):
             not_acquired.add(job_id)
     return jobs, judge_jobs(jobs, required, not_acquired, time.time(), run.get("status") == "completed")
 
 
-def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> None:
-    """A required job GitHub never started: rerun the run's failed jobs once
-    (`gh run rerun --failed`), when the run is done and no rerun is under way
-    (rerun-never-started.yml may have made one); a second drop stops the train."""
+def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> float:
+    """A required job GitHub never started: rerun the run's failed jobs
+    (`gh run rerun --failed`) when the run is done and no rerun is under way
+    (rerun-never-started.yml may have made one). Once for any reason, then a
+    drop stops the train; for want of a runner, up to `CAPACITY_RERUNS`
+    times, each after the next of `CAPACITY_BACKOFF_MIN`'s waits, then a
+    drop stops it naming the capacity. The seconds of a wait it begins, to
+    add to the caller's deadline; else 0."""
     run_id = run.get("databaseId") or 0
     names = ", ".join(verdict.dropped)
-    step = rerun_step(run.get("status") == "completed", verdict.attempt, _rerun.get(run_id))
+    reruns = _reruns.setdefault(run_id, Reruns())
+    left = CAPACITY_RERUNS - reruns.capacity if verdict.capacity else ORDINARY_RERUNS - reruns.ordinary
+    step = rerun_step(run.get("status") == "completed", verdict.attempt, reruns.attempt, left)
     if step is Rerun.WAIT:
         say_once(sha, f"GitHub hasn't started {names} on {sha[:9]}; rerun once the run ends")
-        return
+        return 0.0
     if step is Rerun.SEEN:
-        return
+        return 0.0
+    labels = ", ".join(dict.fromkeys(label for _, label in verdict.capacity))
+    jobs = ", ".join(name for name, _ in verdict.capacity)
     if step is Rerun.STOP:
+        if verdict.capacity:
+            raise Stop(
+                f"GitHub still had no {labels} runner for {jobs} on {sha[:9]} after {CAPACITY_RERUNS} capacity "
+                "reruns; rerun it by hand once GitHub has runners again"
+            )
         raise Stop(f"GitHub again never started {names} on {sha[:9]} after the train's rerun; rerun it by hand")
-    _rerun[run_id] = verdict.attempt
+    if verdict.capacity:
+        if reruns.due is None:
+            minutes = CAPACITY_BACKOFF_MIN[min(reruns.capacity, len(CAPACITY_BACKOFF_MIN) - 1)]
+            reruns.due = time.monotonic() + minutes * 60
+            say(
+                f"GitHub had no {labels} runner for {jobs} on {sha[:9]} (capacity); "
+                f"rerun {reruns.capacity + 1} of {CAPACITY_RERUNS} in {minutes} min"
+            )
+            return minutes * 60.0
+        if time.monotonic() < reruns.due:
+            return 0.0
+        reruns.capacity += 1
+        reruns.due = None
+    else:
+        reruns.ordinary += 1
+    reruns.attempt = verdict.attempt
     try:
         done = subprocess.run(
             ("gh", "run", "rerun", str(run_id), "--failed", "--repo", "/".join(REPO)),
@@ -1023,11 +1084,12 @@ def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> None:
         )
     except subprocess.TimeoutExpired:
         say(f"`gh run rerun {run_id}` gave no answer in {GH_TIMEOUT_S:g} s; reading the run again")
-        return
+        return 0.0
     if done.returncode:
         say(f"rerun of run {run_id} refused (maybe already rerun): {(done.stderr or done.stdout).strip()[-200:]}")
     else:
         say(f"GitHub never started {names} on {sha[:9]}; reran run {run_id}'s failed jobs")
+    return 0.0
 
 
 def note_optional(sha: str, verdict: JobsVerdict) -> None:
@@ -1042,7 +1104,8 @@ def await_main_green(base: str, pr: int) -> None:
     """Wait for CI on the main commit this PR was tested on; a red main stops
     the train before another PR builds on it (rule 276). Only the required
     checks count: a failed optional job is said and logged, and a required job
-    GitHub never started is rerun once. Says once that it waits, and stops if
+    GitHub never started is rerun (`rerun_dropped`), a capacity wait pushing
+    the deadline back by its length. Says once that it waits, and stops if
     the PR leaves OPEN meanwhile (merged by hand)."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
     said = False
@@ -1070,7 +1133,7 @@ def await_main_green(base: str, pr: int) -> None:
                 note_optional(base, jobs)
                 verdict = jobs.ci
                 if jobs.dropped:
-                    rerun_dropped(newest, jobs, base)
+                    deadline += rerun_dropped(newest, jobs, base)
         if verdict is MainCI.GREEN:
             return
         if verdict is MainCI.RED:
@@ -1090,10 +1153,11 @@ def await_main_green(base: str, pr: int) -> None:
         time.sleep(POLL_S)
 
 
-def pr_dropped(branch: str, tested: str) -> bool:
+def pr_dropped(branch: str, tested: str) -> float | None:
     """A required check on the PR's head ended canceled or failed: if only
     jobs GitHub never started explain it (an aggregate fails when its shard
-    was dropped), rerun the PR's CI run once, as on main, and say so (True)."""
+    was dropped), rerun the PR's CI run as on main and give the seconds to add
+    to the deadline (`rerun_dropped`'s); else None."""
     runs = gh_json(
         "run",
         "list",
@@ -1107,13 +1171,12 @@ def pr_dropped(branch: str, tested: str) -> bool:
         "status,conclusion,databaseId",
     )
     if not isinstance(runs, list) or not runs:
-        return False
+        return None
     newest = max(runs, key=lambda r: r.get("databaseId") or 0)
     jobs = run_jobs(newest)
     if jobs is None or not jobs.dropped or jobs.ci is MainCI.RED:
-        return False
-    rerun_dropped(newest, jobs, tested)
-    return True
+        return None
+    return rerun_dropped(newest, jobs, tested)
 
 
 def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
@@ -1201,8 +1264,10 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                     verdict is Wait.CHECK_FAILED
                     and all(name in CI_FEEDERS for name in failed_checks(view, required_names()))
                 ) or (verdict is Wait.KEEP_WAITING and cancelled_required(view, required_names()))
-                if dropped_maybe and pr_dropped(branch, tested):
+                extra = pr_dropped(branch, tested) if dropped_maybe else None
+                if extra is not None:
                     verdict = Wait.KEEP_WAITING
+                    deadline += extra
                 if verdict is Wait.MERGED:
                     break
                 if by_hand and not asked and verdict is Wait.KEEP_WAITING and required_checks_passed(pr):

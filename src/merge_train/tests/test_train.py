@@ -485,18 +485,19 @@ def test_the_run_attempt_is_carried() -> None:
 
 
 @pytest.mark.parametrize(
-    ("run_done", "attempt", "reran", "step"),
+    ("run_done", "attempt", "reran", "left", "step"),
     [
-        pytest.param(False, 1, None, Rerun.WAIT, id="a running run can't be rerun yet"),
-        pytest.param(True, 1, None, Rerun.RERUN, id="a finished run is rerun"),
-        pytest.param(True, 2, None, Rerun.RERUN, id="after the workflow's own rerun, the train's one"),
-        pytest.param(True, 1, 1, Rerun.SEEN, id="the rerun not visible yet"),
-        pytest.param(False, 2, 1, Rerun.SEEN, id="the rerun running"),
-        pytest.param(True, 2, 1, Rerun.STOP, id="dropped again after the train's rerun"),
+        pytest.param(False, 1, None, 1, Rerun.WAIT, id="a running run can't be rerun yet"),
+        pytest.param(True, 1, None, 1, Rerun.RERUN, id="a finished run is rerun"),
+        pytest.param(True, 2, None, 1, Rerun.RERUN, id="after the workflow's own rerun, the train's one"),
+        pytest.param(True, 1, 1, 0, Rerun.SEEN, id="the rerun not visible yet"),
+        pytest.param(False, 2, 1, 0, Rerun.SEEN, id="the rerun running"),
+        pytest.param(True, 2, 1, 0, Rerun.STOP, id="dropped again after the train's last rerun"),
+        pytest.param(True, 2, 1, 3, Rerun.RERUN, id="dropped again with reruns left"),
     ],
 )
-def test_rerun_step(run_done: bool, attempt: int, reran: int | None, step: Rerun) -> None:
-    assert rerun_step(run_done, attempt, reran) is step
+def test_rerun_step(run_done: bool, attempt: int, reran: int | None, left: int, step: Rerun) -> None:
+    assert rerun_step(run_done, attempt, reran, left) is step
 
 
 def test_required_names_come_from_the_rules_api_answer() -> None:
@@ -1214,3 +1215,127 @@ def test_the_combined_build_squashes_each_pr_and_stops_at_a_conflict(
         build_combined(wt, repo.base, [Member(1, "Fix f", a, "a"), Member(2, "Other f", b, "b")])
     assert conflict.value.index == 1
     assert train.git("status", "--porcelain", cwd=wt).stdout == ""
+
+
+CAPACITY_FAILURE = "The job was not acquired by Runner of type hosted even after multiple attempts"
+CAPACITY_NOTICE = "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+SHA = "a" * 40
+
+
+class FakeTime:
+    """`train.time` on a clock the train's sleeps advance."""
+
+    def __init__(self) -> None:
+        self.elapsed = 0.0
+
+    def time(self) -> float:
+        return NOW + self.elapsed
+
+    def monotonic(self) -> float:
+        return self.elapsed
+
+    def sleep(self, seconds: float) -> None:
+        self.elapsed += seconds
+
+    def strftime(self, fmt: str) -> str:
+        return datetime.fromtimestamp(self.time(), UTC).strftime(fmt)
+
+
+class FakeGitHub:
+    """Main's CI run 50 on `SHA`: each attempt's jobs, run status and job
+    annotations, a `gh run rerun --failed` making the next attempt, and every
+    call the train made."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, attempts: list[tuple[list[dict], str]]) -> None:
+        self.attempts = attempts  # (jobs, the run's conclusion) per attempt
+        self.attempt = 0
+        self.annotations: dict[int, list[dict]] = {}
+        self.annotations_read: list[int] = []
+        self.reruns: list[float] = []  # the clock at each rerun
+        self.said: list[str] = []
+        self.clock = FakeTime()
+        monkeypatch.setattr(train, "time", self.clock)
+        monkeypatch.setattr(train, "gh_json", self.gh_json)
+        monkeypatch.setattr(train.subprocess, "run", self.run)
+        monkeypatch.setattr(train, "say", self.said.append)
+        monkeypatch.setattr(train, "watch", lambda: None)
+        monkeypatch.setattr(train, "pr_state", lambda _: {"state": "OPEN"})
+        monkeypatch.setattr(train, "_required", REQUIRED_FALLBACK)
+        monkeypatch.setattr(train, "_reruns", {})
+        monkeypatch.setattr(train, "_said", set())
+
+    def gh_json(self, *args: str) -> dict | list | None:
+        jobs, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]
+        if args[:2] == ("run", "list"):
+            return [{"status": "completed", "conclusion": conclusion, "databaseId": 50, "event": "push"}]
+        path = args[1]
+        if path.endswith("/actions/runs/50/jobs?per_page=100"):
+            return {"jobs": [{**job, "run_attempt": self.attempt + 1} for job in jobs]}
+        if path.endswith("/annotations"):
+            job_id = int(path.split("/")[-2])
+            self.annotations_read.append(job_id)
+            return self.annotations.get(job_id, [])
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    def run(self, args: tuple[str, ...], **_: object) -> subprocess.CompletedProcess:
+        assert args[:5] == ("gh", "run", "rerun", "50", "--failed"), args
+        self.reruns.append(self.clock.monotonic())
+        self.attempt += 1
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+
+def _no_runner(job_id: int) -> dict:
+    """The macOS check GitHub canceled for want of an arm64 runner."""
+    return {**_dropped(CHECK_MAC, job_id), "labels": ["macos-latest"]}
+
+
+def _capacity_notes() -> list[dict]:
+    return [
+        {"annotation_level": "failure", "message": CAPACITY_FAILURE},
+        {"annotation_level": "notice", "message": CAPACITY_NOTICE},
+    ]
+
+
+def test_no_runner_capacity_reruns_after_a_backoff_and_goes_on_once_it_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub(monkeypatch, [(_green_run(_no_runner(7)), "failure"), (_green_run(), "success")])
+    gh.annotations[7] = _capacity_notes()
+    train.await_main_green(SHA, 12)
+    first_backoff = train.CAPACITY_BACKOFF_MIN[0]
+    assert len(gh.reruns) == 1
+    assert gh.reruns[0] >= first_backoff * 60
+    assert (
+        f"GitHub had no macos-latest runner for {CHECK_MAC} on {SHA[:9]} (capacity); "
+        f"rerun 1 of {train.CAPACITY_RERUNS} in {first_backoff} min"
+    ) in gh.said
+    assert set(gh.annotations_read) == {7}
+
+
+def test_no_runner_capacity_past_the_cap_stops_naming_the_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    cap = train.CAPACITY_RERUNS
+    gh = FakeGitHub(monkeypatch, [(_green_run(_no_runner(100 + n)), "failure") for n in range(cap + 1)])
+    for n in range(cap + 1):
+        gh.annotations[100 + n] = _capacity_notes()
+    with pytest.raises(Stop, match="capacity") as stop:
+        train.await_main_green(SHA, 12)
+    assert f"{cap} capacity reruns" in str(stop.value)
+    assert len(gh.reruns) == cap
+    waited = [later - earlier for earlier, later in zip([0.0, *gh.reruns], gh.reruns, strict=False)]
+    assert all(gap >= minutes * 60 for gap, minutes in zip(waited, train.CAPACITY_BACKOFF_MIN, strict=True))
+    assert [line for line in gh.said if "(capacity)" in line] == [
+        f"GitHub had no macos-latest runner for {CHECK_MAC} on {SHA[:9]} (capacity); "
+        f"rerun {k} of {cap} in {minutes} min"
+        for k, minutes in enumerate(train.CAPACITY_BACKOFF_MIN, 1)
+    ]
+
+
+def test_a_never_started_job_with_no_capacity_annotation_is_rerun_once_then_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stuck = _queued(30)
+    gh = FakeGitHub(monkeypatch, [(_green_run(stuck), "failure"), (_green_run(stuck), "failure")])
+    with pytest.raises(Stop, match=r"again never started .* rerun it by hand"):
+        train.await_main_green(SHA, 12)
+    assert gh.reruns == [0.0]
+    assert gh.annotations_read == []
