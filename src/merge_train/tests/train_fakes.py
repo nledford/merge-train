@@ -368,11 +368,11 @@ class FakeGitHub:
     def as_subprocess_would(done: subprocess.CompletedProcess, kwargs: dict) -> subprocess.CompletedProcess:
         """What subprocess.run hands back for these keyword arguments: output
         only when captured, and bytes unless `text`."""
-        captured = kwargs.get("capture_output") or kwargs.get("stdout") is subprocess.PIPE
-        out, err = (done.stdout, done.stderr) if captured else (None, None)
-        if captured and not kwargs.get("text"):
-            out, err = out.encode(), err.encode()
-        return subprocess.CompletedProcess(done.args, done.returncode, out, err)
+        if not (kwargs.get("capture_output") or kwargs.get("stdout") is subprocess.PIPE):
+            return subprocess.CompletedProcess(done.args, done.returncode, None, None)
+        if kwargs.get("text"):
+            return done
+        return subprocess.CompletedProcess(done.args, done.returncode, done.stdout.encode(), done.stderr.encode())
 
     def check_repo(self, args: tuple[str, ...], env: dict[str, str] | None) -> None:
         """A gh command names its repository by `--repo`, else GH_REPO, else

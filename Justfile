@@ -66,12 +66,12 @@ test *args:
 # now, or the baseline gained an entry, so the list only shrinks.
 # Further arguments go to `mutmut run` (`--max-children 4`).
 mutants base="origin/main" *args:
-    uv run python scripts/mutants.py "$@"
+    uv run python scripts/mutation_gate.py "$@"
 
 # Mutation testing on the whole package, against the same baseline: slow,
 # and informational, since older code has survivors the baseline doesn't list.
 mutants-full *args:
-    uv run python scripts/mutants.py --full "$@"
+    uv run python scripts/mutation_gate.py --full "$@"
 
 # Checks that a behavior branch's first commit after `base` is a `test:`
 # commit whose tests fail at run time (scripts/red_first.py says how).

@@ -1,4 +1,4 @@
-"""The mutation gate's verdict (scripts/mutants.py): what passes and what fails it."""
+"""The mutation gate's verdict (scripts/mutation_gate.py): what passes and what fails it."""
 
 import sys
 from pathlib import Path
@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import mutants
+import mutation_gate as mutants
 
 A, B, C = "m.x_f__mutmut_1", "m.x_f__mutmut_2", "m.x_g__mutmut_1"
 
