@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The two outside reviews of a branch, side by side: CodeRabbit's local review
-# (decision 190) and the second adversarial review (second-review.sh, Otari).
+# and the second adversarial review (second-review.sh) by another model family.
 # The Claude adversarial review is a subagent the lead spawns beside this run;
 # all three reports are checked against the code before one fix brief.
 # usage: review.sh <worktree-path> <context-file> [base-sha]
@@ -19,7 +19,7 @@ if [ -n "$(git -C "$wt" status --porcelain)" ]; then
 fi
 head=$(git -C "$wt" rev-parse --short HEAD)
 cr="${ctx%.md}.coderabbit.txt"
-# Decision 190's command, with the base pinned to the branch's own merge base.
+# CodeRabbit's local review, with the base pinned to the branch's own merge base.
 # CodeRabbit allows a few reviews per rolling hour, so a run starts only when
 # `coderabbit usage` has one left (cr_wait.py). The lock keeps two review.sh runs
 # from both seeing the last one: it's held while waiting and for a minute after a
@@ -44,12 +44,12 @@ coderabbit_review() {
 }
 coderabbit_review &
 cr_pid=$!
-# The Otari plan ran out on 2026-12-13: the second review runs only when
-# SECOND_REVIEW=1 is set, after the maintainer says the plan has credit again.
+# The second review costs money per run, so it runs only when asked for:
+# SECOND_REVIEW=1.
 if [ "${SECOND_REVIEW:-0}" = 1 ]; then
   merge-train second-review "$wt" "$base" "$ctx"; echo "review: second review -> ${ctx%.md}.second-review.md"
 else
-  echo "review: second review skipped (Otari plan used up; SECOND_REVIEW=1 runs it)"
+  echo "review: second review skipped (SECOND_REVIEW=1 runs it)"
 fi
 wait "$cr_pid"
 echo "review: both done for $head; check each finding against the code"

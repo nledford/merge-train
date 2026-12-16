@@ -10,7 +10,7 @@
 
 Each subcommand passes its arguments through unchanged, so `merge-train run --help`
 prints train.py's usage and exits 2, as `train.py --help` did. Every subcommand
-but cr-wait, second-review and `run --test` reads merge-train.toml first: from
+but cr-wait and `run --test` reads merge-train.toml first: from
 $TRAIN_CONFIG, else $TRAIN_STATE_DIR/merge-train.toml, else ./merge-train.toml.
 """
 
@@ -68,17 +68,23 @@ def _cr_wait(argv: list[str]) -> int:
     return cr_wait.main(["cr_wait.py", *argv])
 
 
-def _script(name: str, configured: bool = False) -> Callable[[list[str]], int]:
-    """A packaged shell script; a `configured` one gets the state dir and the
-    base branch from merge-train.toml as TRAIN_STATE_DIR and TRAIN_BASE_BRANCH."""
+def _script(name: str) -> Callable[[list[str]], int]:
+    """A packaged shell script, given merge-train.toml's settings in its
+    environment: the state dir, the base branch, and the second review's
+    model, cap and brief file (each empty when unset)."""
 
     def run(argv: list[str]) -> int:
-        env = dict(os.environ)
-        if configured:
-            from merge_train import config
+        from merge_train import config
 
-            loaded = config.load()
-            env |= {"TRAIN_STATE_DIR": str(loaded.state_dir), "TRAIN_BASE_BRANCH": loaded.base_branch}
+        loaded = config.load()
+        env = {
+            **os.environ,
+            "TRAIN_STATE_DIR": str(loaded.state_dir),
+            "TRAIN_BASE_BRANCH": loaded.base_branch,
+            "TRAIN_SECOND_MODEL": loaded.second_model,
+            "TRAIN_SECOND_CAP": loaded.second_cap,
+            "TRAIN_SECOND_BRIEF": str(loaded.second_brief or ""),
+        }
         return subprocess.run(("bash", str(HERE / name), *argv), env=env, check=False).returncode
 
     return run
@@ -89,7 +95,7 @@ COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "open-pr": _open_pr,
     "verify": _verify,
     "cr-wait": _cr_wait,
-    "review": _script("review.sh", configured=True),
+    "review": _script("review.sh"),
     "second-review": _script("second-review.sh"),
 }
 

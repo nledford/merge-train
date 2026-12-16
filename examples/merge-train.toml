@@ -38,6 +38,13 @@ behavior = "behavior"
 # CodeRabbit's GitHub login: its findings stop the train, and
 # `merge-train run --coderabbit` asks it with "@<login> review".
 coderabbit = "coderabbitai"
+# The second adversarial review (`merge-train second-review`): the model it
+# runs through omp, its spend cap in dollars, and a file holding what the
+# reviewer should know about the project (relative to this file). Each is
+# empty by default; the command refuses to run without a model and a cap.
+second_model = ""
+second_cap = ""
+second_brief = ""
 
 [ci]
 # The CI workflow's name (as `gh run list --workflow` shows it) and file (the

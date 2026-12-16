@@ -48,6 +48,9 @@ class Config:
     parked_label: str
     behavior_label: str
     coderabbit: str
+    second_model: str
+    second_cap: str
+    second_brief: Path | None
     workflow: str
     workflow_file: str
     required_checks: frozenset[str]
@@ -192,6 +195,12 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
 
     reviewers = _Section(source, data, "reviewers")
     coderabbit = reviewers.text("coderabbit", "coderabbitai")
+    second_model = reviewers.text("second_model", "", empty=True)
+    second_cap = reviewers.text("second_cap", "", empty=True)
+    if second_cap and not re.fullmatch(r"\d{1,4}(\.\d{1,2})?", second_cap):
+        raise reviewers.error(f"[reviewers] second_cap must be an amount like \"1.50\", not {second_cap!r}")
+    brief = reviewers.text("second_brief", "", empty=True)
+    second_brief = _path(source.parent, brief) if brief else None
     reviewers.done()
 
     ci = _Section(source, data, "ci")
@@ -242,6 +251,9 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
         parked_label=parked_label,
         behavior_label=behavior_label,
         coderabbit=coderabbit,
+        second_model=second_model,
+        second_cap=second_cap,
+        second_brief=second_brief,
         workflow=workflow,
         workflow_file=workflow_file,
         required_checks=required,
