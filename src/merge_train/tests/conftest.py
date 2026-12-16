@@ -29,14 +29,19 @@ GIT_IDENTITY = {
 
 
 @pytest.fixture(autouse=True)
-def _clean_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No inherited GIT_* variable reaches a test's git: run from a git hook,
     GIT_DIR and GIT_INDEX_FILE would point every throwaway repository's
-    commands at the real one."""
+    commands at the real one. Each test also runs in its own folder, with git
+    kept from looking above it: a git call that lost its `cwd` (a mutant
+    under mutmut, which runs inside this checkout) then finds no repository,
+    where `git clean -fdx` once emptied mutmut's own folder."""
     for key in [key for key in os.environ if key.startswith("GIT_")]:
         monkeypatch.delenv(key)
     for key, value in GIT_IDENTITY.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture(autouse=True)
