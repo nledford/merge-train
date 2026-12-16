@@ -129,3 +129,16 @@ def test_invalid_toml_is_refused_with_its_position(tmp_path: Path) -> None:
 def test_feeders_keep_needs_and_shards_apart(tmp_path: Path) -> None:
     text = MINIMAL + "\n[ci]\nrequired = ['UI']\n[ci.feeders.UI]\nneeds = ['Paths']\nshards = ['UI (shard ']\n"
     assert load(tmp_path, text).feeders == {"UI": Feeders(("Paths",), ("UI (shard ",))}
+
+
+def test_the_second_review_takes_its_model_cap_and_brief_from_the_file(tmp_path: Path) -> None:
+    text = MINIMAL + '\n[reviewers]\nsecond_model = "provider/model"\nsecond_cap = "2.00"\nsecond_brief = "brief.md"\n'
+    loaded = load(tmp_path, text)
+    assert (loaded.second_model, loaded.second_cap) == ("provider/model", "2.00")
+    assert loaded.second_brief == (tmp_path / "brief.md").resolve()
+    assert (load(tmp_path, MINIMAL).second_model, load(tmp_path, MINIMAL).second_brief) == ("", None)
+
+
+def test_a_second_review_cap_that_isnt_an_amount_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"\[reviewers\] second_cap must be an amount"):
+        load(tmp_path, MINIMAL + '\n[reviewers]\nsecond_cap = "a lot"\n')

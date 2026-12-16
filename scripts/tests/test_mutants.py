@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import mutants  # noqa: E402
+import mutants
 
 A, B, C = "m.x_f__mutmut_1", "m.x_f__mutmut_2", "m.x_g__mutmut_1"
 
@@ -33,7 +33,9 @@ def test_a_listed_mutant_now_caught_asks_for_its_removal() -> None:
 
 
 def test_an_entry_for_a_mutant_that_no_longer_exists_fails() -> None:
-    assert mutants.judge(set(), {}, {C: "r"}, {C}, {A}) == [f"mutants-baseline.txt names a mutant that doesn't exist: {C}"]
+    assert mutants.judge(set(), {}, {C: "r"}, {C}, {A}) == [
+        f"mutants-baseline.txt names a mutant that doesn't exist: {C}"
+    ]
 
 
 def test_the_baseline_may_not_gain_an_entry_once_the_base_has_one() -> None:
