@@ -5,14 +5,18 @@ is a real repository; a test whose git falls back to the train's checkout
 
 from __future__ import annotations
 
+import dataclasses
 import os
+import re
 import subprocess
 import sys
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+from types import FunctionType, ModuleType
 
 import pytest
 
-from merge_train import cli, config, cr_wait, open_pr, train, verify
+from merge_train import config, train
 from merge_train.config import Config
 
 TESTS = Path(__file__).resolve().parents[1]
@@ -94,21 +98,65 @@ def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
     assert f"no Ladderback checkout at {link}: " in done.stdout, done.stdout[-4000:]
 
 
-def test_no_folder_the_package_uses_is_a_configured_one(configured: Config) -> None:
-    """Each module's folders (the checkout `train.git` falls back to, the
-    worktrees, the state files, verify's reports) and every configuration
-    loaded from the suite's file, the command line's included, lie outside
-    the folders that file names; the root the train sees exists, so a git
+def held(value: object, where: str, package: frozenset[str], seen: set[int]) -> Iterator[tuple[str, str]]:
+    """Every string and path `value` holds, with where: inside containers,
+    dataclasses and compiled patterns, and, for the package's own functions
+    and classes, in default arguments and class attributes. A configuration's
+    `source` (its file, which the suite only reads) is left out."""
+    if isinstance(value, str | Path):
+        yield where, str(value)
+        return
+    if id(value) in seen:
+        return
+    seen.add(id(value))
+    if isinstance(value, re.Pattern):
+        yield where, str(value.pattern)
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield from held(key, f"{where} key {key!r}", package, seen)
+            yield from held(item, f"{where}[{key!r}]", package, seen)
+    elif isinstance(value, tuple | list | set | frozenset):
+        for index, item in enumerate(value):
+            yield from held(item, f"{where}[{index}]", package, seen)
+    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+        for field in dataclasses.fields(value):
+            if not (isinstance(value, Config) and field.name == "source"):
+                yield from held(getattr(value, field.name), f"{where}.{field.name}", package, seen)
+    elif isinstance(value, staticmethod | classmethod):
+        yield from held(value.__func__, where, package, seen)
+    elif isinstance(value, property):
+        for accessor in (value.fget, value.fset, value.fdel):
+            yield from held(accessor, where, package, seen)
+    elif isinstance(value, FunctionType) and value.__module__ in package:
+        yield from held(value.__defaults__ or (), f"{where} defaults", package, seen)
+        yield from held(value.__kwdefaults__ or {}, f"{where} keyword defaults", package, seen)
+    elif isinstance(value, type) and value.__module__ in package:
+        for name, item in vars(value).items():
+            yield from held(item, f"{where}.{name}", package, seen)
+
+
+def test_no_folder_the_package_uses_is_a_configured_one(configured: Config, package_modules: list[ModuleType]) -> None:
+    """No module of the package holds a configured folder (root, worktrees
+    or state dir, as written or resolved), as a path or inside a string: not
+    in a constant, a container, a configuration, a default argument or a
+    class attribute; nor does a configuration loaded from the suite's file,
+    the command line's included. The root the train sees exists, so a git
     call there fails as git does, finding no repository."""
-    used = [
-        (f"{module.__name__}.{name}", value)
-        for module in (train, verify, open_pr, cr_wait, cli)
+    package = frozenset(module.__name__ for module in package_modules)
+    seen: set[int] = set()
+    found = [
+        found
+        for module in package_modules
         for name, value in vars(module).items()
-        if isinstance(value, Path) and not value.is_relative_to(PACKAGE)
+        for found in held(value, f"{module.__name__}.{name}", package, seen)
     ]
-    loaded = {"config.load()": config.load(), "train": train.CONFIG, "verify": verify.CONFIG, "open_pr": open_pr.CONFIG}
-    for owner, folders in loaded.items():
-        used += [(f"{owner}.{field}", getattr(folders, field)) for field in ("root", "worktrees", "state_dir")]
-    named = (configured.root, configured.worktrees, configured.state_dir)
-    assert [owner for owner, path in used if any(path.is_relative_to(folder) for folder in named)] == []
+    found += held(config.load(), "config.load()", package, seen)
+    named = {
+        str(folder)
+        for path in (configured.root, configured.worktrees, configured.state_dir)
+        for folder in (path, path.resolve())
+    }
+    reached = [where for where, text in found if str(PACKAGE) not in text and any(folder in text for folder in named)]
+    assert len(found) > 100, "the walk found too little to judge"
+    assert reached == []
     assert train.ROOT.is_dir()

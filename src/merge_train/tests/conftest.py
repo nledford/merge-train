@@ -142,6 +142,12 @@ def _configured_folders_in_tmp(tmp_path_factory: pytest.TempPathFactory, monkeyp
                 monkeypatch.setattr(module, name, rerooted(value))
 
 
+@pytest.fixture
+def package_modules() -> list[ModuleType]:
+    """The modules whose folders `_configured_folders_in_tmp` moves."""
+    return _package_modules()
+
+
 def _package_modules() -> list[ModuleType]:
     """Every module of the package but its tests and entry point, imported."""
     return [
