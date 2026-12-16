@@ -10,12 +10,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from merge_train import cli, config, cr_wait, open_pr, train, verify
 from merge_train.config import Config
 
 TESTS = Path(__file__).resolve().parents[1]
 PACKAGE = Path(train.__file__).resolve().parent
-SELF = "test_the_suite_leaves_the_configured_checkout_alone"
+# Set in the suite this test runs, which must not run it again inside itself.
+INNER = "MERGE_TRAIN_ISOLATION_INNER"
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -36,6 +39,8 @@ def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
     checkout with an origin holding `train/x` (the branch the drop test
     deletes), changes no file of either: the branch survives, no fetch or
     push lands, and no state is written there."""
+    if os.environ.get(INNER):
+        pytest.skip(f"the suite run by this test ({INNER} is set)")
     origin, checkout = tmp_path / "origin.git", tmp_path / "checkout"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     git(tmp_path, "clone", "-q", str(origin), str(checkout))
@@ -52,11 +57,10 @@ def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
     done = subprocess.run(
         (
             *(sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", str(TESTS)),
-            # Not this test: it would run the suite again, inside itself.
-            *("--basetemp", str(tmp_path / "inner"), "-k", f"not {SELF}"),
+            *("--basetemp", str(tmp_path / "inner")),
         ),
         cwd=tmp_path,
-        env={**os.environ, "MERGE_TRAIN_TEST_CONFIG": str(toml)},
+        env={**os.environ, "MERGE_TRAIN_TEST_CONFIG": str(toml), INNER: "1"},
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
