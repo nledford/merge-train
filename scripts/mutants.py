@@ -1,14 +1,18 @@
 """Mutation testing with mutmut: `just mutants [base]` and `just mutants-full`.
 
-With a BASE (default origin/main), only the functions and methods whose lines
-the branch changed since its merge base with BASE are mutated, working-tree
-changes included; with --full, all of src/merge_train (the tests excepted,
-pyproject.toml's [tool.mutmut]). Further arguments go to `mutmut run`
-(`--max-children 4`).
+With a BASE (default origin/main), only the mutants on lines the branch
+changed since its merge base with BASE are tested, working-tree changes
+included, as cargo-mutants' `--in-diff` does; with --full, every mutant in
+src/merge_train (the tests excepted, pyproject.toml's [tool.mutmut]).
+Further arguments go to `mutmut run` (`--max-children 4`).
 
-mutmut names a function's mutants `<module>.x_<function>__mutmut_<n>` and a
-method's `<module>.xǁ<Class>ǁ<method>__mutmut_<n>`; nested functions are
-mutated with the function around them, and module-level code isn't mutated.
+mutmut copies each function once per mutant (`<module>.x_<function>__mutmut_<n>`,
+a method's `<module>.xǁ<Class>ǁ<method>__mutmut_<n>`) beside the original
+(`…__mutmut_orig`) in mutants/, and records each copy's lines in a `.spans`
+file. A mutant's line is the first line where its copy differs from the
+original; one whose copy has a different number of lines counts as changed.
+Module-level code isn't mutated.
+
 Every selected mutant must be killed (or time out, which is a kill): one that
 survives, or that no test reaches, is a behavior no test asserts. A mutant no
 behavior can tell apart is excluded with `# pragma: no mutate` on its line and
@@ -20,7 +24,7 @@ Exit 0 when every selected mutant was caught, 1 otherwise, 2 on bad arguments.
 from __future__ import annotations
 
 import ast
-import fnmatch
+import json
 import re
 import subprocess
 import sys
@@ -28,9 +32,14 @@ from pathlib import Path
 
 SOURCE = "src/merge_train/"
 TESTS = "src/merge_train/tests/"
+MUTANTS = Path("mutants")
 CAUGHT = {"killed", "timeout"}
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 RESULT = re.compile(r"^\s+(\S+): (.+)$")
+VARIANT = re.compile(r"^(?P<stem>.+)__mutmut_(?P<n>\d+|orig)$")
+# A name no function has: `mutmut run` with it generates every mutant, then
+# stops on "nothing matches" without testing any.
+GENERATE_ONLY = "merge_train.x_mutants_generate_only__mutmut_1"
 
 
 def git(*args: str) -> str:
@@ -50,42 +59,64 @@ def changed_lines(diff: str) -> set[int]:
     return lines
 
 
-def functions(source: str) -> list[tuple[str, int, int]]:
-    """Each mutable function's mutmut name stem (`x_f`, `xǁCǁm`) and its line
-    span, decorators included."""
-    found = []
-
-    def span(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int]:
-        first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
-        return first, node.end_lineno or node.lineno
-
+def def_lines(source: str) -> dict[str, int]:
+    """Each mutable function's mutmut stem (`x_f`, `xǁCǁm`) and the line of its `def`."""
+    found = {}
     for node in ast.parse(source).body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            found.append((f"x_{node.name}", *span(node)))
+            found[f"x_{node.name}"] = node.lineno
         elif isinstance(node, ast.ClassDef):
             for item in node.body:
                 if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
-                    found.append((f"xǁ{node.name}ǁ{item.name}", *span(item)))
+                    found[f"xǁ{node.name}ǁ{item.name}"] = item.lineno
     return found
 
 
-def module_name(path: str) -> str:
-    return path.removeprefix("src/").removesuffix(".py").replace("/", ".")
+def from_def(lines: list[str]) -> list[str]:
+    """A copy's lines from its `def` on (spans start at the blank lines before it)."""
+    start = next((i for i, line in enumerate(lines) if line.lstrip().startswith(("def ", "async def "))), 0)
+    return lines[start:]
 
 
-def patterns(base: str) -> list[str]:
-    """mutmut name patterns for the functions changed since the merge base with `base`."""
+def mutated_line(orig: list[str], mutant: list[str], def_line: int) -> int | None:
+    """The source line a mutant changes, from its copy against the original's;
+    None when the copies don't line up (it then counts as changed)."""
+    orig, mutant = from_def(orig), from_def(mutant)
+    if len(orig) != len(mutant):
+        return None
+    offset = next((i for i, (a, b) in enumerate(zip(orig, mutant, strict=True)) if i and a != b), None)
+    return None if offset is None else def_line + offset
+
+
+def selected(base: str) -> list[str]:
+    """The mutants on lines changed since the merge base with `base`, read from mutants/."""
     since = git("merge-base", base, "HEAD").strip()
-    found = []
-    paths = git("diff", "--name-only", "--diff-filter=AMR", since, "--", SOURCE).split()
-    for path in paths:
+    chosen = []
+    for path in git("diff", "--name-only", "--diff-filter=AMR", since, "--", SOURCE).split():
         if not path.endswith(".py") or path.startswith(TESTS):
             continue
         touched = changed_lines(git("diff", "-U0", "--no-color", since, "--", path))
-        for stem, first, last in functions(Path(path).read_text(encoding="utf-8")):
-            if touched & set(range(first, last + 1)):
-                found.append(f"{module_name(path)}.{stem}__mutmut_*")
-    return found
+        spans_file = MUTANTS / f"{path}.spans"
+        if not touched or not spans_file.is_file():
+            continue
+        defs = def_lines(Path(path).read_text(encoding="utf-8"))
+        copy = (MUTANTS / path).read_text(encoding="utf-8").splitlines()
+        spans: dict[str, list[int]] = json.loads(spans_file.read_text(encoding="utf-8"))["spans"]
+
+        def lines(name: str, copy: list[str] = copy, spans: dict[str, list[int]] = spans) -> list[str]:
+            first, last = spans[name]
+            return copy[first - 1 : last]
+
+        module = path.removeprefix("src/").removesuffix(".py").replace("/", ".")
+        for name in spans:
+            variant = VARIANT.match(name)
+            if variant is None or variant["n"] == "orig" or variant["stem"] not in defs:
+                continue
+            orig = f"{variant['stem']}__mutmut_orig"
+            line = mutated_line(lines(orig), lines(name), defs[variant["stem"]]) if orig in spans else None
+            if line is None or line in touched:
+                chosen.append(f"{module}.{name}")
+    return chosen
 
 
 def results() -> dict[str, str]:
@@ -96,26 +127,21 @@ def results() -> dict[str, str]:
 def main(argv: list[str]) -> int:
     full = argv[:1] == ["--full"]
     if full:
-        base, rest, chosen = "", argv[1:], []
+        rest, chosen = argv[1:], []
     else:
         base, rest = (argv[0], argv[1:]) if argv and not argv[0].startswith("-") else ("origin/main", argv)
-        chosen = patterns(base)
+        subprocess.run(("mutmut", "run", *rest, GENERATE_ONLY), capture_output=True, check=False)
+        chosen = selected(base)
         if not chosen:
-            print(f"mutants: no function in {SOURCE} changed since {base}")
+            print(f"mutants: no mutant on a line changed since {base}")
             return 0
-        print(f"mutants: {len(chosen)} changed functions since {base}")
+        print(f"mutants: {len(chosen)} mutants on lines changed since {base}")
     done = subprocess.run(("mutmut", "run", *rest, *chosen), capture_output=True, text=True, check=False)
     if done.returncode:
-        if "nothing matches" in done.stdout + done.stderr:
-            print("mutants: the changed functions have no mutants")
-            return 0
         print((done.stdout + done.stderr)[-3000:])
         return 1
-    statuses = {
-        name: status
-        for name, status in results().items()
-        if full or any(fnmatch.fnmatchcase(name, pattern) for pattern in chosen)
-    }
+    wanted = set(chosen)
+    statuses = {name: status for name, status in results().items() if full or name in wanted}
     missed = sorted((name, status) for name, status in statuses.items() if status not in CAUGHT)
     for name, status in missed:
         print(f"{status}: {name}")
