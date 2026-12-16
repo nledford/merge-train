@@ -1,5 +1,6 @@
 """merge-train.toml: where it is found, what it holds, and the errors a bad one gives."""
 
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -28,13 +29,15 @@ def write(folder: Path, text: str, name: str = "merge-train.toml") -> Path:
 
 
 def load(tmp_path: Path, text: str, **env: str) -> config.Config:
-    return config.load({"TRAIN_CONFIG": str(write(tmp_path, text)), **env}, tmp_path)
+    """Parse `text` as a file in `tmp_path`; the root need not exist (`config.load` checks that)."""
+    path = write(tmp_path, text)
+    return config.parse(tomllib.loads(text), path, env)
 
 
 def test_the_shipped_example_loads() -> None:
     if not EXAMPLE.is_file():
         pytest.skip(f"no source checkout here ({EXAMPLE} is only in the repository, not the wheel)")
-    loaded = config.load({"TRAIN_CONFIG": str(EXAMPLE)}, Path("/"))
+    loaded = config.parse(tomllib.loads(EXAMPLE.read_text()), EXAMPLE, {})
     assert loaded.repo == "your-account/your-project"
     assert loaded.feeders["Tests"] == Feeders(("Changed paths",), ("Tests (shard ",))
     assert loaded.quick_gate == ("just", "verify")
@@ -72,7 +75,6 @@ def test_train_config_wins_over_the_state_dir_and_the_working_directory(tmp_path
     write(cwd, MINIMAL)
     assert config.find({"TRAIN_CONFIG": str(chosen), "TRAIN_STATE_DIR": str(state)}, cwd) == chosen
     assert config.find({"TRAIN_STATE_DIR": str(state)}, cwd) == state / "merge-train.toml"
-    assert config.find({"TRAIN_STATE_DIR": str(tmp_path / "empty")}, cwd) == cwd / "merge-train.toml"
     assert config.find({}, cwd) == cwd / "merge-train.toml"
 
 
@@ -113,6 +115,12 @@ def test_no_file_names_every_place_looked(tmp_path: Path) -> None:
         pytest.param(('quick = ["just", "verify"]', 'quick = ["x"]\ntarget_env = "A B"'), r"isn't an environment"),
         pytest.param(('quick = ["just", "verify"]', 'quick = ["x"]\ndocs = [[]]'), r"\[gates\] docs must name"),
         pytest.param(('name = "widgets"', 'name = "widgets"\nbase_branch = "-x"'), r"isn't a branch name"),
+        pytest.param(('name = "widgets"', 'name = "widgets"\nbase_branch = "main..x"'), r"isn't a branch name"),
+        pytest.param(('owner = "acme"', 'owner = ".."'), r"isn't a GitHub owner", id="dots owner"),
+        pytest.param(('name = "widgets"', 'name = "."'), r"isn't a GitHub owner or repository name", id="dot name"),
+        pytest.param(("[gates]", "[ci.lanes]\n'' = 'ui'\n[gates]"), r"\[ci.lanes\] must map", id="empty lane key"),
+        pytest.param(('quick = ["just", "verify"]', 'quick = ["x"]\nbusy = "just \\\\d"'), r"busy uses .* POSIX", id="busy \\d"),
+        pytest.param(('quick = ["just", "verify"]', 'quick = ["x"]\nbusy = "(?:just)"'), r"busy uses .* POSIX", id="busy (?:"),
     ],
 )
 def test_a_bad_file_is_refused_naming_the_key(tmp_path: Path, change: tuple[str, str], message: str) -> None:
@@ -123,7 +131,7 @@ def test_a_bad_file_is_refused_naming_the_key(tmp_path: Path, change: tuple[str,
 
 def test_invalid_toml_is_refused_with_its_position(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match=r"not valid TOML: .*line 1"):
-        load(tmp_path, "[repository\n")
+        config.load({"TRAIN_CONFIG": str(write(tmp_path, "[repository\n"))}, tmp_path)
 
 
 def test_feeders_keep_needs_and_shards_apart(tmp_path: Path) -> None:
@@ -142,3 +150,23 @@ def test_the_second_review_takes_its_model_cap_and_brief_from_the_file(tmp_path:
 def test_a_second_review_cap_that_isnt_an_amount_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match=r"\[reviewers\] second_cap must be an amount"):
         load(tmp_path, MINIMAL + '\n[reviewers]\nsecond_cap = "a lot"\n')
+
+
+def test_the_state_dir_variable_with_no_file_there_is_refused_naming_both_places(tmp_path: Path) -> None:
+    """A state dir with no file there never falls back to the working
+    directory's file: that would share one project's state with another's."""
+    write(tmp_path, MINIMAL)
+    with pytest.raises(ConfigError, match=r"no merge-train.toml at .*empty/merge-train.toml.*TRAIN_CONFIG"):
+        config.find({"TRAIN_STATE_DIR": str(tmp_path / "empty")}, tmp_path)
+
+
+def test_a_gate_may_repeat_an_argument(tmp_path: Path) -> None:
+    text = MINIMAL.replace('quick = ["just", "verify"]', 'quick = ["uv", "run", "--with", "a", "--with", "b", "pytest"]')
+    assert load(tmp_path, text).quick_gate == ("uv", "run", "--with", "a", "--with", "b", "pytest")
+
+
+def test_a_root_that_doesnt_exist_is_refused_at_load(tmp_path: Path) -> None:
+    text = MINIMAL.replace('root = "/srv/widgets"', f'root = "{tmp_path / "missing"}"')
+    with pytest.raises(ConfigError, match=r"\[paths\] root .*missing.* doesn't exist"):
+        config.load({"TRAIN_CONFIG": str(write(tmp_path, text))}, tmp_path)
+    assert config.load({"TRAIN_CONFIG": str(write(tmp_path, text.replace("missing", "")))}, tmp_path).root == tmp_path
