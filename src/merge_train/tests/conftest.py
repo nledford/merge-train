@@ -40,7 +40,9 @@ def _suite_config() -> str:
     return str(copy)
 
 
-os.environ["TRAIN_CONFIG"] = os.environ.get("MERGE_TRAIN_TEST_CONFIG") or _suite_config()
+# Absolute, read once: each test changes into a folder of its own.
+_CHOSEN = os.environ.get("MERGE_TRAIN_TEST_CONFIG")
+os.environ["TRAIN_CONFIG"] = str(Path(_CHOSEN).expanduser().resolve()) if _CHOSEN else _suite_config()
 os.environ.pop("TRAIN_STATE_DIR", None)
 
 # A test's own identity for the commits it makes, whatever the machine's git config.
