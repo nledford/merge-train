@@ -26,7 +26,6 @@ concurrency:
 env:
   # The installer pins just itself, so every job runs the same version.
   JUST_VERSION: "1.59.0"
-  ACTIONLINT_VERSION: "1.7.12"
 
 jobs:
   lint:
@@ -40,7 +39,9 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: just@${{ env.JUST_VERSION }},actionlint@${{ env.ACTIONLINT_VERSION }}
+          tool: just@${{ env.JUST_VERSION }}
+      # install-action doesn't list actionlint: a pinned, checksummed tarball.
+      - run: scripts/install-actionlint.sh
       - run: uv sync --locked
       - run: just fmt-check
       - run: just lint
