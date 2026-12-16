@@ -35,6 +35,12 @@ lint:
     uv run ruff format --check .
     uv run ty check
 
+# Lints the GitHub workflows with actionlint (settings in
+# .github/actionlint.yaml): expressions, job references, runner labels and
+# the shell in each `run:`. Needs actionlint on PATH.
+lint-workflows:
+    actionlint
+
 # The unit tests: the train's decisions with the fake GitHub, no git, no
 # network. Arguments go to pytest (`-k slots`).
 test-unit *args:
@@ -54,14 +60,16 @@ test-features *args:
 test *args:
     uv run pytest {{ tests }}/unit {{ script_tests }} {{ tests }}/integration {{ tests }}/features "$@"
 
-# Mutation testing on the functions changed since `base`'s merge base (CI's
-# gate on a pull request); fails when a mutant survives or no test reaches it.
+# Mutation testing on the lines changed since `base`'s merge base (CI's gate
+# on a pull request). Fails when a mutant survives or no test reaches it,
+# unless mutants-baseline.txt lists it; fails too when a listed one is caught
+# now, or the baseline gained an entry, so the list only shrinks.
 # Further arguments go to `mutmut run` (`--max-children 4`).
 mutants base="origin/main" *args:
     uv run python scripts/mutants.py "$@"
 
-# Mutation testing on the whole package: slow, and informational, since code
-# from before the gate has mutants no test catches yet.
+# Mutation testing on the whole package, against the same baseline: slow,
+# and informational, since older code has survivors the baseline doesn't list.
 mutants-full *args:
     uv run python scripts/mutants.py --full "$@"
 
@@ -76,7 +84,7 @@ check-pr-title title:
     uv run --no-project python scripts/check_pr_title.py "$1"
 
 # Everything CI checks but mutation testing and red-first: run before a push.
-verify: fmt-check lint test build
+verify: fmt-check lint lint-workflows test build
 
 # Builds the wheel and the sdist into dist/, replacing any older build.
 build:

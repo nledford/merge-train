@@ -1,9 +1,10 @@
 # Every job runs the same `just` recipes developers and agents run locally
 # (Justfile), so a recipe that passes there passes here.
 #
-# The ruleset on main requires these jobs by name: Lint, Tests, Mutation
-# testing (changed code), Build wheel, and pr-title.yml's Pull request title.
-# Renaming one blocks every merge until the ruleset changes with it.
+# Once the repository is public, a ruleset on main will require these jobs by
+# name: Lint, Tests, Mutation testing (changed code), Build wheel, and
+# pr-title.yml's Pull request title. Renaming one would then block every
+# merge until the ruleset changes with it.
 name: CI
 
 on:
@@ -25,6 +26,7 @@ concurrency:
 env:
   # The installer pins just itself, so every job runs the same version.
   JUST_VERSION: "1.59.0"
+  ACTIONLINT_VERSION: "1.7.12"
 
 jobs:
   lint:
@@ -38,10 +40,11 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: just@${{ env.JUST_VERSION }}
+          tool: just@${{ env.JUST_VERSION }},actionlint@${{ env.ACTIONLINT_VERSION }}
       - run: uv sync --locked
       - run: just fmt-check
       - run: just lint
+      - run: just lint-workflows
 
   test:
     name: Tests
