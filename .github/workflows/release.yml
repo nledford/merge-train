@@ -30,6 +30,16 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: just@${{ env.JUST_VERSION }}
+      # The tag names the version the wheel carries: a tag that doesn't match
+      # pyproject.toml's version would publish wheels under the wrong number.
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(uv version --short)
+          if [ "$TAG" != "v$version" ]; then
+            echo "tag $TAG doesn't match pyproject.toml's version $version (expected v$version)" >&2
+            exit 1
+          fi
       - run: just build
       - working-directory: ${{ runner.temp }}
         env:
