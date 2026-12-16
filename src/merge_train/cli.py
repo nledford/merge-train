@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
@@ -37,7 +38,8 @@ def self_test() -> int:
         *("uvx", "--python", sys.executable, "--with", "pytest", "--with", "pytest-bdd", "pytest"),
         *("-q", "-p", "no:cacheprovider", str(HERE / "tests")),
     )
-    return subprocess.run(command, cwd=HERE, env=env, check=False).returncode
+    # Not the package's own folder: installed, it sits in uv's cache, where uv refuses to run.
+    return subprocess.run(command, cwd=tempfile.gettempdir(), env=env, check=False).returncode
 
 
 def _run(argv: list[str]) -> int:
