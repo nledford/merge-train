@@ -20,6 +20,9 @@ from types import MappingProxyType
 FILE_NAME = "merge-train.toml"
 # GitHub's own limits for an owner and a repository name.
 GITHUB_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
+# Regular-expression syntax Python has and POSIX ERE (pgrep's) lacks: escapes
+# like \d, groups like (?:, and lazy quantifiers.
+PYTHON_ONLY_RE = re.compile(r"\\[dDwWsSbBAZ]|\(\?|[*+?}]\?")
 
 
 class ConfigError(Exception):
@@ -82,6 +85,9 @@ def find(env: Mapping[str, str], cwd: Path) -> Path:
         candidate = Path(env["TRAIN_STATE_DIR"]).expanduser() / FILE_NAME
         if candidate.is_file():
             return candidate
+        # Not the working directory's file: that one may be another project's,
+        # and it would then share this state dir.
+        raise ConfigError(f"no {FILE_NAME} at {candidate} (TRAIN_STATE_DIR is set): put one there or set TRAIN_CONFIG")
     return cwd / FILE_NAME
 
 
@@ -100,7 +106,10 @@ def load(env: Mapping[str, str] | None = None, cwd: Path | None = None) -> Confi
         raise ConfigError(f"{path}: can't read it: {error}") from None
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{path}: not valid TOML: {error}") from None
-    return parse(data, path, env)
+    loaded = parse(data, path, env)
+    if not loaded.root.is_dir():
+        raise ConfigError(f"{path}: [paths] root {loaded.root} doesn't exist")
+    return loaded
 
 
 class _Section:
@@ -136,13 +145,15 @@ class _Section:
             raise self.error(f"{self.where(key)} must be a whole number of at least {minimum}")
         return value
 
-    def texts(self, key: str, value: object = None, *, required: bool = False) -> tuple[str, ...]:
+    def texts(self, key: str, value: object = None, *, required: bool = False, names: bool = True) -> tuple[str, ...]:
+        """A list of non-empty strings: `names` (check names, prefixes) may
+        not repeat one; a command's arguments (`names=False`) may."""
         value = self.take(key, None if required else []) if value is None else value
         if value is None:
             raise self.error(f"{self.where(key)} is required")
         if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
             raise self.error(f"{self.where(key)} must be a list of non-empty strings")
-        if len(set(value)) != len(value):
+        if names and len(set(value)) != len(value):
             raise self.error(f"{self.where(key)} lists a value twice")
         if required and not value:
             raise self.error(f"{self.where(key)} must name at least one argument")
@@ -170,10 +181,10 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
     repository = _Section(source, data, "repository")
     owner, name = repository.text("owner"), repository.text("name")
     for key, value in (("owner", owner), ("name", name)):
-        if not GITHUB_NAME.fullmatch(value):
+        if not GITHUB_NAME.fullmatch(value) or set(value) == {"."}:
             raise repository.error(f"{repository.where(key)} {value!r} isn't a GitHub owner or repository name")
     base_branch = repository.text("base_branch", "main")
-    if any(c.isspace() for c in base_branch) or base_branch.startswith("-"):
+    if any(c.isspace() for c in base_branch) or base_branch.startswith("-") or ".." in base_branch:
         raise repository.error(f"{repository.where('base_branch')} {base_branch!r} isn't a branch name")
     repository.done()
 
@@ -198,7 +209,7 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
     second_model = reviewers.text("second_model", "", empty=True)
     second_cap = reviewers.text("second_cap", "", empty=True)
     if second_cap and not re.fullmatch(r"\d{1,4}(\.\d{1,2})?", second_cap):
-        raise reviewers.error(f"[reviewers] second_cap must be an amount like \"1.50\", not {second_cap!r}")
+        raise reviewers.error(f'[reviewers] second_cap must be an amount like "1.50", not {second_cap!r}')
     brief = reviewers.text("second_brief", "", empty=True)
     second_brief = _path(source.parent, brief) if brief else None
     reviewers.done()
@@ -213,23 +224,33 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
     dispatch_only = ci.texts("dispatch_only_job_prefixes")
     feeders = _feeders(ci, ci.take("feeders", {}))
     lanes = ci.take("lanes", {})
-    if not isinstance(lanes, dict) or not all(isinstance(v, str) and v.strip() for v in lanes.values()):
+    if not isinstance(lanes, dict) or not all(k and isinstance(v, str) and v.strip() for k, v in lanes.items()):
         raise ci.error("[ci.lanes] must map job-name prefixes to lane names")
     ci.done()
-    for what, names in (("red_first", {red_first} - {""}), ("pr_only", pr_only), ("other_workflow_checks", other), ("feeders", set(feeders))):
+    for what, names in (
+        ("red_first", {red_first} - {""}),
+        ("pr_only", pr_only),
+        ("other_workflow_checks", other),
+        ("feeders", set(feeders)),
+    ):
         stray = sorted(names - required)
         if stray:
             raise ci.error(f"[ci] {what} names checks not in [ci] required: {', '.join(stray)}")
 
     gates = _Section(source, data, "gates")
-    quick = gates.texts("quick", required=True)
+    quick = gates.texts("quick", required=True, names=False)
     docs = gates.take("docs", [])
     if not isinstance(docs, list):
         raise gates.error("[gates] docs must be a list of commands")
-    docs_gates = tuple(gates.texts("docs", item, required=True) for item in docs)
-    changed_paths = gates.texts("changed_paths")
-    title = gates.texts("title")
+    docs_gates = tuple(gates.texts("docs", item, required=True, names=False) for item in docs)
+    changed_paths = gates.texts("changed_paths", names=False)
+    title = gates.texts("title", names=False)
     busy = gates.text("busy", "", empty=True)
+    # pgrep reads it as a POSIX extended regular expression; Python-only
+    # syntax would make it match nothing, so the train would never wait.
+    python_only = PYTHON_ONLY_RE.search(busy)
+    if python_only:
+        raise gates.error(f"[gates] busy uses {python_only.group()!r}, which isn't POSIX ERE (pgrep's syntax)")
     try:
         re.compile(busy)
     except re.error as error:

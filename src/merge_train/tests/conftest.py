@@ -6,15 +6,28 @@ file `MERGE_TRAIN_TEST_CONFIG` names (to run the suite against a project's own
 configuration). The user's TRAIN_CONFIG and TRAIN_STATE_DIR never leak in.
 """
 
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
-os.environ["TRAIN_CONFIG"] = os.environ.get("MERGE_TRAIN_TEST_CONFIG") or str(
-    Path(__file__).parent / "merge-train.toml"
-)
+
+def _suite_config() -> str:
+    """tests/merge-train.toml, copied into an empty folder of its own that
+    is its root (removed at exit): the root must exist, and no git command
+    run there finds a repository, nor does state written there outlive the run."""
+    root = Path(tempfile.mkdtemp(prefix="merge-train-tests-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    copy = root / "merge-train.toml"
+    copy.write_text((Path(__file__).parent / "merge-train.toml").read_text())
+    return str(copy)
+
+
+os.environ["TRAIN_CONFIG"] = os.environ.get("MERGE_TRAIN_TEST_CONFIG") or _suite_config()
 os.environ.pop("TRAIN_STATE_DIR", None)
 
 # A test's own identity for the commits it makes, whatever the machine's git config.

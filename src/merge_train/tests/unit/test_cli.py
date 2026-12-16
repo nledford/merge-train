@@ -12,7 +12,7 @@ def test_the_second_review_gets_its_settings_from_the_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "merge-train.toml").write_text(
-        '[repository]\nowner = "acme"\nname = "widgets"\n[paths]\nroot = "/srv/w"\nstate_dir = "/srv/state"\n'
+        '[repository]\nowner = "acme"\nname = "widgets"\n[paths]\nroot = "."\nstate_dir = "state"\n'
         '[reviewers]\nsecond_model = "provider/model"\nsecond_cap = "2.00"\nsecond_brief = "brief.md"\n'
         '[gates]\nquick = ["true"]\n'
     )

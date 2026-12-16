@@ -1,6 +1,6 @@
 # The test suite's configuration: Ladderback's values (the project the
-# train was built for), with a root that doesn't exist, so a test that
-# touches the real checkout or state fails loudly.
+# train was built for). The conftest copies it into an empty temporary
+# folder, its root ("."), so no test reaches a real checkout or state.
 
 [repository]
 owner = "nledford"
@@ -8,7 +8,7 @@ name = "Ladderback"
 base_branch = "main"
 
 [paths]
-root = "/nonexistent/merge-train-tests"
+root = "."
 worktrees = ".worktrees"
 state_dir = ".worktrees/scratch"
 

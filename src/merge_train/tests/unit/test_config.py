@@ -119,8 +119,12 @@ def test_no_file_names_every_place_looked(tmp_path: Path) -> None:
         pytest.param(('owner = "acme"', 'owner = ".."'), r"isn't a GitHub owner", id="dots owner"),
         pytest.param(('name = "widgets"', 'name = "."'), r"isn't a GitHub owner or repository name", id="dot name"),
         pytest.param(("[gates]", "[ci.lanes]\n'' = 'ui'\n[gates]"), r"\[ci.lanes\] must map", id="empty lane key"),
-        pytest.param(('quick = ["just", "verify"]', 'quick = ["x"]\nbusy = "just \\\\d"'), r"busy uses .* POSIX", id="busy \\d"),
-        pytest.param(('quick = ["just", "verify"]', 'quick = ["x"]\nbusy = "(?:just)"'), r"busy uses .* POSIX", id="busy (?:"),
+        pytest.param(
+            ('quick = ["just", "verify"]', 'quick = ["x"]\nbusy = "just \\\\d"'), r"busy uses .* POSIX", id="busy \\d"
+        ),
+        pytest.param(
+            ('quick = ["just", "verify"]', 'quick = ["x"]\nbusy = "(?:just)"'), r"busy uses .* POSIX", id="busy (?:"
+        ),
     ],
 )
 def test_a_bad_file_is_refused_naming_the_key(tmp_path: Path, change: tuple[str, str], message: str) -> None:
@@ -161,7 +165,9 @@ def test_the_state_dir_variable_with_no_file_there_is_refused_naming_both_places
 
 
 def test_a_gate_may_repeat_an_argument(tmp_path: Path) -> None:
-    text = MINIMAL.replace('quick = ["just", "verify"]', 'quick = ["uv", "run", "--with", "a", "--with", "b", "pytest"]')
+    text = MINIMAL.replace(
+        'quick = ["just", "verify"]', 'quick = ["uv", "run", "--with", "a", "--with", "b", "pytest"]'
+    )
     assert load(tmp_path, text).quick_gate == ("uv", "run", "--with", "a", "--with", "b", "pytest")
 
 
