@@ -75,8 +75,10 @@ def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
             *(sys.executable, "-m", "pytest", "-q", "-x", "-rs", "-p", "no:cacheprovider", str(TESTS)),
             *("--basetemp", str(tmp_path / "inner")),
         ),
+        # The configuration named relative to the folder pytest starts in,
+        # which each test then leaves for a folder of its own.
         cwd=tmp_path,
-        env={**os.environ, "MERGE_TRAIN_TEST_CONFIG": str(toml), INNER: "1"},
+        env={**os.environ, "MERGE_TRAIN_TEST_CONFIG": toml.name, INNER: "1"},
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
