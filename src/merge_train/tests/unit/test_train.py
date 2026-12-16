@@ -8,13 +8,27 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from train_fakes import (
+    CHECK_MAC,
+    MUT_AGG,
+    NOW,
+    UI_AGG,
+    FakeGitHub,
+    FakeOps,
+    H,
+)
+from train_fakes import capacity_notes as _capacity_notes
+from train_fakes import dropped as _dropped
+from train_fakes import green_run as _green_run
+from train_fakes import job as _job
+from train_fakes import members as _members
+from train_fakes import no_runner as _no_runner
+from train_fakes import pr_view as _pr
 
 from merge_train import train
 from merge_train.train import (
     REQUIRED_FALLBACK,
     BisectVerdict,
-    Built,
-    CIResult,
     CIVerdict,
     Conflict,
     Gate,
@@ -324,42 +338,7 @@ def test_a_scheduled_run_on_the_commit_does_not_hold_the_train() -> None:
     assert judge_main([weekly]) is MainCI.PENDING
 
 
-def _job(name: str, status: str = "completed", conclusion: str | None = "success", **extra) -> dict:
-    return {"name": name, "status": status, "conclusion": conclusion, **extra}
-
-
 DAILY = "Mutation testing (daily, shard 2 of 8)"
-CHECK_MAC = "Check (macos-latest)"
-UI_AGG = "UI journeys (Chromium, axe-core, keyboard)"
-MUT_AGG = "Mutation testing (changed code)"
-NOW = datetime.fromisoformat("2026-12-16T14:00:00Z").timestamp()
-
-
-def _green_run(*replace: dict, without: tuple[str, ...] = ()) -> list[dict]:
-    """A push run on main whose required checks and their feeders all passed,
-    with `replace`'s jobs in place of the same names and `without`'s left out."""
-    names = [
-        "Changed paths",
-        "Check (ubuntu-latest)",
-        CHECK_MAC,
-        "Release-build tests (no default features)",
-        "UI build (web UI with the gallery, debug binary)",
-        "UI journeys (Chromium 1/3, axe-core, keyboard)",
-        "UI journeys (Chromium 2/3, axe-core, keyboard)",
-        "UI journeys (Chromium 3/3, axe-core, keyboard)",
-        UI_AGG,
-        "Mutation testing (shard 1 of 2)",
-        "Mutation testing (shard 2 of 2)",
-        MUT_AGG,
-    ]
-    by_name = {job["name"]: job for job in replace}
-    jobs = [by_name.pop(name, _job(name)) for name in names if name not in without]
-    return jobs + list(by_name.values())
-
-
-def _dropped(name: str, job_id: int = 7) -> dict:
-    """A job GitHub canceled before any runner took it."""
-    return _job(name, conclusion="cancelled", id=job_id, runner_name="", steps=[])
 
 
 @pytest.mark.parametrize(
@@ -672,25 +651,9 @@ def test_progress_also_goes_to_the_train_log(tmp_path: Path, monkeypatch: pytest
 # --- batches -------------------------------------------------------------------
 
 
-H = "h" * 40
 GREEN_CHECKS = [{"name": name, "bucket": "pass"} for name in REQUIRED_FALLBACK if name != "Red-first check"] + [
     {"name": "Red-first check", "bucket": "skipping"}
 ]
-
-
-def _pr(**extra) -> dict:
-    return {
-        "number": 1,
-        "state": "OPEN",
-        "isDraft": False,
-        "body": "Fixes #9",
-        "headRefOid": H,
-        "headRefName": "feat/a",
-        "baseRefName": "main",
-        "labels": [],
-        "reviews": {"nodes": []},
-        **extra,
-    }
 
 
 def _refusals(pr=None, open_list=(), seen=(), checks=None) -> list[str]:
@@ -896,103 +859,6 @@ def test_a_failed_read_is_retried_never_a_verdict(monkeypatch: pytest.MonkeyPatc
     assert read_retrying("#1", lambda: next(answers)) == {"state": "OPEN"}
     with pytest.raises(Stop, match="nothing was counted as red"):
         read_retrying("#1", lambda: None, deadline_s=0)
-
-
-class FakeOps:
-    """The batch's side effects, scripted: main is `self.main`; each `ci`
-    call takes the next verdict and runs `on_ci` (to move main or a head);
-    `merge` squashes onto the current main with the tree the last build
-    planned (or `bad_tree` for a PR in `wrong`)."""
-
-    def __init__(self, verdicts, on_ci=None, wrong=(), lanes_=None, conflict_at=None, dry_run=False):
-        self.main = "m1"
-        self.verdicts = list(verdicts)
-        self.on_ci = on_ci or (lambda ops, n: None)
-        self.wrong = set(wrong)
-        self.lanes = lanes_ or {}
-        self.conflict_at = conflict_at
-        self.dry_run = dry_run
-        self.heads_now: dict[int, str] = {}
-        self.rereads: dict[int, dict] = {}
-        self.builds: list[tuple[str, tuple[int, ...]]] = []
-        self.runs = 0
-        self.finished: list[tuple[int, bool]] = []
-        self.merged: list[int] = []
-        self.landed_by: dict[str, tuple[str, str]] = {}
-        self.single: list[int] = []
-        self.planned: dict[int, str] = {}
-        self.contains_tip = False
-
-    def main_head(self):
-        return self.main
-
-    def await_main(self, base, pr):
-        pass
-
-    def build(self, base, members):
-        self.builds.append((base, tuple(m.number for m in members)))
-        if self.conflict_at is not None and len(members) > self.conflict_at:
-            raise Conflict(self.conflict_at, "f.txt")
-        steps, done = [], []
-        for m in members:
-            self.heads_now.setdefault(m.number, m.head)
-            done.append(str(m.number))
-            tree = f"t{'+'.join(done)}@{base}"
-            self.planned[m.number] = tree
-            steps.append((f"c{'+'.join(done)}@{base}", tree))
-        return Built(base, tuple(steps))
-
-    def local_checks(self, built, members):
-        pass
-
-    def ci(self, built, members):
-        self.runs += 1
-        self.on_ci(self, self.runs)
-        verdict = self.verdicts.pop(0)
-        failed = ("Check (ubuntu-latest)",) if verdict is CIVerdict.RED else ()
-        return CIResult(
-            verdict, self.runs, f"train/{self.runs}", failed, "dropped" if verdict is CIVerdict.ABANDONED else ""
-        )
-
-    def finish(self, result, wait_optional):
-        self.finished.append((result.run_id, wait_optional))
-        return {"run_id": result.run_id, "failed": [], "unfinished": []}
-
-    def heads(self, members):
-        return {m.number: self.heads_now.get(m.number) for m in members}
-
-    def reread(self, pr):
-        return self.rereads.get(pr) or _pr(number=pr, headRefOid=self.heads_now.get(pr, H))
-
-    def merge(self, member):
-        commit = f"sq{member.number}"
-        tree = "bad" if member.number in self.wrong else self.planned.get(member.number, f"tree-{member.head}")
-        self.landed_by[commit] = (self.main, tree)
-        self.main = commit
-        self.merged.append(member.number)
-        return commit
-
-    def landed(self, commit):
-        return self.landed_by[commit]
-
-    def tree_of(self, head):
-        return f"tree-{head}"
-
-    def contains(self, head, tip):
-        return self.contains_tip
-
-    def required_green(self, member):
-        return True
-
-    def member_lanes(self, member):
-        return self.lanes.get(member.number, {})
-
-    def land_single(self, member):
-        self.single.append(member.number)
-
-
-def _members(*numbers: int) -> list[Member]:
-    return [Member(n, f"title {n}", f"{n}" * 40, f"feat/{n}") for n in numbers]
 
 
 @pytest.fixture
@@ -1222,83 +1088,7 @@ def test_the_combined_build_squashes_each_pr_and_stops_at_a_conflict(
     assert train.git("status", "--porcelain", cwd=wt).stdout == ""
 
 
-CAPACITY_FAILURE = "The job was not acquired by Runner of type hosted even after multiple attempts"
-CAPACITY_NOTICE = "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
 SHA = "a" * 40
-
-
-class FakeTime:
-    """`train.time` on a clock the train's sleeps advance."""
-
-    def __init__(self) -> None:
-        self.elapsed = 0.0
-
-    def time(self) -> float:
-        return NOW + self.elapsed
-
-    def monotonic(self) -> float:
-        return self.elapsed
-
-    def sleep(self, seconds: float) -> None:
-        self.elapsed += seconds
-
-    def strftime(self, fmt: str) -> str:
-        return datetime.fromtimestamp(self.time(), UTC).strftime(fmt)
-
-
-class FakeGitHub:
-    """Main's CI run 50 on `SHA`: each attempt's jobs, run status and job
-    annotations, a `gh run rerun --failed` making the next attempt, and every
-    call the train made."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, attempts: list[tuple[list[dict], str]]) -> None:
-        self.attempts = attempts  # (jobs, the run's conclusion) per attempt
-        self.attempt = 0
-        self.annotations: dict[int, list[dict]] = {}
-        self.annotations_read: list[int] = []
-        self.reruns: list[float] = []  # the clock at each rerun
-        self.said: list[str] = []
-        self.clock = FakeTime()
-        monkeypatch.setattr(train, "time", self.clock)
-        monkeypatch.setattr(train, "gh_json", self.gh_json)
-        monkeypatch.setattr(train.subprocess, "run", self.run)
-        monkeypatch.setattr(train, "say", self.said.append)
-        monkeypatch.setattr(train, "watch", lambda: None)
-        monkeypatch.setattr(train, "pr_state", lambda _: {"state": "OPEN"})
-        monkeypatch.setattr(train, "_required", REQUIRED_FALLBACK)
-        monkeypatch.setattr(train, "_reruns", {})
-        monkeypatch.setattr(train, "_said", set())
-
-    def gh_json(self, *args: str) -> dict | list | None:
-        jobs, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]
-        if args[:2] == ("run", "list"):
-            return [{"status": "completed", "conclusion": conclusion, "databaseId": 50, "event": "push"}]
-        path = args[1]
-        if path.endswith("/actions/runs/50/jobs?per_page=100"):
-            return {"jobs": [{**job, "run_attempt": self.attempt + 1} for job in jobs]}
-        if path.endswith("/annotations"):
-            job_id = int(path.split("/")[-2])
-            self.annotations_read.append(job_id)
-            return self.annotations.get(job_id, [])
-        raise AssertionError(f"unexpected gh call: {args}")
-
-    def run(self, args: tuple[str, ...], **_: object) -> subprocess.CompletedProcess:
-        assert args[:5] == ("gh", "run", "rerun", "50", "--failed"), args
-        self.reruns.append(self.clock.monotonic())
-        self.attempt += 1
-        return subprocess.CompletedProcess(args, 0, "", "")
-
-
-def _no_runner(job_id: int) -> dict:
-    """The macOS check GitHub canceled for want of an arm64 runner."""
-    return {**_dropped(CHECK_MAC, job_id), "labels": ["macos-latest"]}
-
-
-def _capacity_notes() -> list[dict]:
-    return [
-        {"annotation_level": "failure", "message": CAPACITY_FAILURE},
-        {"annotation_level": "notice", "message": CAPACITY_NOTICE},
-    ]
 
 
 def test_no_runner_capacity_reruns_after_a_backoff_and_goes_on_once_it_passes(

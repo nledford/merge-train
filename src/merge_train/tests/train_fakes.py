@@ -1,0 +1,542 @@
+"""The fakes the train's tests share: GitHub, faked in process, a clock the
+train's sleeps advance, and the batch's side effects scripted.
+
+`FakeGitHub` answers every `gh` command the train runs (through
+`subprocess.run`, which `train.run` and `train.gh_json` call), from its own
+state; any other command, git above all, runs for real. Given a bare
+`origin`, it merges as GitHub would: a squash commit on the base branch,
+pinned to the head the train names. Nothing reaches the network: a `gh` it
+doesn't know fails the test, and the listener's `gh event listen` (a Popen)
+finds `gh` on PATH only as the stub in `stub_gh`, which exits at once.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from merge_train import train
+from merge_train.train import REQUIRED_FALLBACK, Built, CIResult, CIVerdict, Conflict, Member
+
+NOW = datetime.fromisoformat("2026-12-16T14:00:00Z").timestamp()
+H = "h" * 40
+CHECK_MAC = "Check (macos-latest)"
+UI_AGG = "UI journeys (Chromium, axe-core, keyboard)"
+MUT_AGG = "Mutation testing (changed code)"
+REAL_RUN = subprocess.run
+
+
+def job(name: str, status: str = "completed", conclusion: str | None = "success", **extra) -> dict:
+    return {"name": name, "status": status, "conclusion": conclusion, **extra}
+
+
+def green_run(*replace: dict, without: tuple[str, ...] = ()) -> list[dict]:
+    """A CI run whose required checks and their feeders all passed, with
+    `replace`'s jobs in place of the same names and `without`'s left out."""
+    names = [
+        "Changed paths",
+        "Check (ubuntu-latest)",
+        CHECK_MAC,
+        "Release-build tests (no default features)",
+        "UI build (web UI with the gallery, debug binary)",
+        "UI journeys (Chromium 1/3, axe-core, keyboard)",
+        "UI journeys (Chromium 2/3, axe-core, keyboard)",
+        "UI journeys (Chromium 3/3, axe-core, keyboard)",
+        UI_AGG,
+        "Mutation testing (shard 1 of 2)",
+        "Mutation testing (shard 2 of 2)",
+        MUT_AGG,
+    ]
+    by_name = {j["name"]: j for j in replace}
+    jobs = [by_name.pop(name, job(name)) for name in names if name not in without]
+    return jobs + list(by_name.values())
+
+
+def dropped(name: str, job_id: int = 7) -> dict:
+    """A job GitHub canceled before any runner took it."""
+    return job(name, conclusion="cancelled", id=job_id, runner_name="", steps=[])
+
+
+def no_runner(job_id: int) -> dict:
+    """The macOS check GitHub canceled for want of an arm64 runner."""
+    return {**dropped(CHECK_MAC, job_id), "labels": ["macos-latest"]}
+
+
+CAPACITY_FAILURE = "The job was not acquired by Runner of type hosted even after multiple attempts"
+CAPACITY_NOTICE = "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+
+
+def capacity_notes() -> list[dict]:
+    return [
+        {"annotation_level": "failure", "message": CAPACITY_FAILURE},
+        {"annotation_level": "notice", "message": CAPACITY_NOTICE},
+    ]
+
+
+def pr_view(**extra) -> dict:
+    """A batch member as the preconditions read it (BATCH_PR's answer, labels flattened)."""
+    return {
+        "number": 1,
+        "state": "OPEN",
+        "isDraft": False,
+        "body": "Fixes #9",
+        "headRefOid": H,
+        "headRefName": "feat/a",
+        "baseRefName": "main",
+        "labels": [],
+        "reviews": {"nodes": []},
+        **extra,
+    }
+
+
+class FakeTime:
+    """`train.time` on a clock the train's sleeps advance."""
+
+    def __init__(self) -> None:
+        self.elapsed = 0.0
+
+    def time(self) -> float:
+        return NOW + self.elapsed
+
+    def monotonic(self) -> float:
+        return self.elapsed
+
+    def sleep(self, seconds: float) -> None:
+        self.elapsed += seconds
+
+    def strftime(self, fmt: str, *_: object) -> str:
+        return datetime.fromtimestamp(self.time(), UTC).strftime(fmt)
+
+    def gmtime(self, seconds: float | None = None):
+        import time
+
+        return time.gmtime(self.time() if seconds is None else seconds)
+
+
+@dataclass
+class FakePR:
+    """An open PR on the fake GitHub. With an origin, its head is read from
+    the branch there; otherwise it is `head`."""
+
+    number: int
+    branch: str
+    title: str = ""
+    body: str = ""
+    base: str = "main"
+    head: str = H
+    labels: list[str] = field(default_factory=list)
+    draft: bool = False
+    state: str = "OPEN"
+    reviews: list[dict] = field(default_factory=list)
+    checks: list[dict] | None = None  # the head's check contexts; None: every required check passed
+    auto_merge: bool = False
+    merge_commit: str | None = None
+
+
+def passed_checks(number: int) -> list[dict]:
+    return [{"id": f"c{number}-{name}", "name": name, "conclusion": "SUCCESS"} for name in sorted(REQUIRED_FALLBACK)]
+
+
+class FakeGitHub:
+    """GitHub for the train's tests. Main's CI run 50 is `attempts[n]` (each
+    attempt's jobs and the run's conclusion; a `gh run rerun --failed` makes
+    the next); `prs` are the open PRs; `dispatched` the runs `gh workflow run`
+    made, each green unless `on_dispatch` changes it. `calls` holds every gh
+    command, `said` every progress line."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        attempts: list[tuple[list[dict], str]] | None = None,
+        origin: Path | None = None,
+        work: Path | None = None,
+        state: Path | None = None,
+    ) -> None:
+        self.attempts = attempts or [(green_run(), "success")]
+        self.attempt = 0
+        self.main_ready_at = 0.0  # until then (the clock's seconds), main's run is still in progress
+        self.annotations: dict[int, list[dict]] = {}
+        self.annotations_read: list[int] = []
+        self.reruns: list[float] = []  # the clock at each rerun
+        self.prs: dict[int, FakePR] = {}
+        self.dispatched: dict[int, dict] = {}
+        self.on_dispatch: Callable[[FakeGitHub, dict], None] = lambda gh, run: None
+        self.on_read: Callable[[FakeGitHub, int], None] = lambda gh, number: None
+        self.tamper: set[int] = set()  # PRs whose merge GitHub lands with an extra change
+        self.rules: list[dict] = [
+            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}},
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": False,
+                    "required_status_checks": [{"context": name} for name in sorted(REQUIRED_FALLBACK)],
+                },
+            },
+        ]
+        self.calls: list[tuple[str, ...]] = []
+        self.said: list[str] = []
+        self.origin = origin
+        self.work = work
+        if origin is not None and work is not None:
+            REAL_RUN(("git", "clone", "-q", str(origin), str(work)), check=True, capture_output=True)
+        self.clock = FakeTime()
+        monkeypatch.setattr(train, "time", self.clock)
+        monkeypatch.setattr(train.subprocess, "run", self.run)
+        monkeypatch.setattr(train, "say", self.said.append)
+        monkeypatch.setattr(train, "_required", None)
+        monkeypatch.setattr(train, "_reruns", {})
+        monkeypatch.setattr(train, "_said", set())
+        monkeypatch.setattr(train, "watched_at", float("-inf"))
+        if state is None:
+            monkeypatch.setattr(train, "watch", lambda: None)
+        else:
+            monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+
+    # --- the PRs ---------------------------------------------------------------
+
+    def open_pr(self, number: int, branch: str, **fields: Any) -> FakePR:
+        self.prs[number] = FakePR(number, branch, **fields)
+        return self.prs[number]
+
+    def head(self, pr: FakePR) -> str:
+        if self.origin is None or pr.state != "OPEN":
+            return pr.head
+        out = REAL_RUN(("git", "rev-parse", f"refs/heads/{pr.branch}"), cwd=self.origin, capture_output=True, text=True)
+        return out.stdout.strip() or pr.head
+
+    def contexts(self, pr: FakePR) -> list[dict]:
+        return passed_checks(pr.number) if pr.checks is None else pr.checks
+
+    def green(self, pr: FakePR) -> bool:
+        return all(c.get("conclusion") == "SUCCESS" for c in self.contexts(pr) if c.get("name") in REQUIRED_FALLBACK)
+
+    def rollup(self, pr: FakePR) -> dict:
+        return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": self.contexts(pr)}}}}]}
+
+    def labels(self, pr: FakePR) -> list[dict]:
+        return [{"name": label} for label in pr.labels]
+
+    def listed(self, pr: FakePR) -> dict:
+        return {
+            "number": pr.number,
+            "title": pr.title,
+            "body": pr.body,
+            "isDraft": pr.draft,
+            "baseRefName": pr.base,
+            "headRefName": pr.branch,
+            "labels": self.labels(pr),
+        }
+
+    def pr_state(self, pr: FakePR) -> dict:
+        """PR_STATE's answer; GitHub merges a PR with auto-merge on once its required checks pass."""
+        if pr.state == "OPEN" and pr.auto_merge and self.green(pr):
+            self.squash(pr, self.head(pr), pr.title)
+        return {
+            "state": pr.state,
+            "title": pr.title,
+            "headRefOid": self.head(pr),
+            "mergeCommit": {"oid": pr.merge_commit} if pr.merge_commit else None,
+            "reviews": {"nodes": pr.reviews},
+            "comments": {"nodes": []},
+            "commits": self.rollup(pr),
+        }
+
+    def batch_view(self, pr: FakePR) -> dict:
+        return {
+            "number": pr.number,
+            "title": pr.title,
+            "state": pr.state,
+            "isDraft": pr.draft,
+            "body": pr.body,
+            "headRefOid": self.head(pr),
+            "headRefName": pr.branch,
+            "baseRefName": pr.base,
+            "labels": {"nodes": self.labels(pr)},
+            "reviews": {"nodes": pr.reviews},
+        }
+
+    def watch_view(self) -> dict:
+        ruleset = {
+            "enforcement": "ACTIVE",
+            "rules": {
+                "nodes": [
+                    {
+                        "type": "REQUIRED_STATUS_CHECKS",
+                        "parameters": {"requiredStatusChecks": [{"context": c} for c in sorted(REQUIRED_FALLBACK)]},
+                    }
+                ]
+            },
+        }
+        prs = [
+            {"number": pr.number, "reviews": {"nodes": pr.reviews}, "commits": self.rollup(pr)}
+            for pr in self.prs.values()
+            if pr.state == "OPEN"
+        ]
+        return {"rulesets": {"nodes": [ruleset]}, "pullRequests": {"nodes": prs}}
+
+    # --- git, as GitHub does it -------------------------------------------------
+
+    @property
+    def checkout(self) -> Path:
+        """GitHub's own clone of origin, where it makes merge commits."""
+        assert self.work is not None, "this fake GitHub has no origin to merge into"
+        return self.work
+
+    def git(self, *args: str) -> str:
+        return REAL_RUN(("git", *args), cwd=self.checkout, check=True, capture_output=True, text=True).stdout.strip()
+
+    def squash(self, pr: FakePR, sha: str, title: str) -> str:
+        """Squash `sha` onto the base branch's tip, as GitHub's squash merge does."""
+        self.git("fetch", "-q", "origin")
+        self.git("checkout", "-q", "-B", pr.base, f"origin/{pr.base}")
+        self.git("merge", "--squash", "-q", sha)
+        self.git("commit", "-q", "--allow-empty", "-m", f"{title} (#{pr.number})")
+        if pr.number in self.tamper:
+            (self.checkout / f"sneaked-{pr.number}.txt").write_text("not tested\n")
+            self.git("add", "-A")
+            self.git("commit", "-q", "--amend", "--no-edit")
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{pr.base}")
+        pr.head, pr.state, pr.merge_commit = sha, "MERGED", self.git("rev-parse", "HEAD")
+        return pr.merge_commit
+
+    def push_to(self, branch: str, path: str, text: str, message: str) -> str:
+        """Someone else pushes a commit to `branch` on origin."""
+        self.git("fetch", "-q", "origin")
+        self.git("checkout", "-q", "-B", branch, f"origin/{branch}")
+        (self.checkout / path).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        return self.git("rev-parse", "HEAD")
+
+    def origin_tip(self, branch: str) -> str:
+        assert self.origin is not None
+        return REAL_RUN(
+            ("git", "rev-parse", f"refs/heads/{branch}"), cwd=self.origin, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    # --- the gh command line --------------------------------------------------
+
+    def run(self, args, **kwargs) -> subprocess.CompletedProcess:
+        if not args or args[0] != "gh":
+            return REAL_RUN(args, **kwargs)
+        self.calls.append(tuple(args))
+        answer = self.answer(tuple(args[1:]))
+        if isinstance(answer, subprocess.CompletedProcess):
+            return answer
+        if answer is None:
+            return subprocess.CompletedProcess(args, 1, "", "fake gh: not found")
+        out = answer if isinstance(answer, str) else json.dumps(answer)
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    def flag(self, args: Sequence[str], name: str) -> str | None:
+        return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+
+    def field(self, args: Sequence[str], key: str) -> str | None:
+        """A `-f key=value` or `-F key=value` argument's value."""
+        return next((a.split("=", 1)[1] for a in args if a.startswith(f"{key}=")), None)
+
+    def answer(self, args: tuple[str, ...]) -> object:
+        match args:
+            case ("api", "graphql", *rest):
+                query = self.field(rest, "query") or ""
+                if "pullRequests(states: OPEN" in query:
+                    return {"data": {"repository": self.watch_view()}}
+                number = int(self.field(rest, "number") or 0)
+                self.on_read(self, number)
+                pr = self.prs.get(number)
+                view = None if pr is None else self.batch_view(pr) if "labels(first:" in query else self.pr_state(pr)
+                return {"data": {"repository": {"pullRequest": view}}}
+            case ("api", "-X", "PUT", path, *rest) if path.endswith("/merge"):
+                return self.rest_merge(int(path.split("/")[-2]), rest)
+            case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
+                return self.rules
+            case ("api", path) if "/actions/runs/" in path and path.endswith("/jobs?per_page=100"):
+                run_id = int(path.split("/")[-2])
+                if run_id in self.dispatched:
+                    return {"jobs": self.dispatched[run_id]["jobs"]}
+                jobs, _ = self.attempts[min(self.attempt, len(self.attempts) - 1)]
+                if self.clock.monotonic() < self.main_ready_at:
+                    jobs = [{**j, "status": "in_progress", "conclusion": None} for j in jobs]
+                return {"jobs": [{**j, "run_attempt": self.attempt + 1} for j in jobs]}
+            case ("api", path) if path.endswith("/annotations"):
+                job_id = int(path.split("/")[-2])
+                self.annotations_read.append(job_id)
+                return self.annotations.get(job_id, [])
+            case ("run", "list", *rest):
+                if self.flag(rest, "--event") == "workflow_dispatch":
+                    branch = self.flag(rest, "--branch")
+                    return [r for r in self.dispatched.values() if branch in {None, r["headBranch"]}]
+                if self.flag(rest, "--branch") != train.MAIN:
+                    return []
+                _, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]
+                status = "in_progress" if self.clock.monotonic() < self.main_ready_at else "completed"
+                conclusion = "" if status == "in_progress" else conclusion
+                return [{"status": status, "conclusion": conclusion, "databaseId": 50, "event": "push"}]
+            case ("run", "view", run_id, *_):
+                return self.dispatched.get(int(run_id))
+            case ("run", "rerun", "50", "--failed", *_):
+                self.reruns.append(self.clock.monotonic())
+                self.attempt += 1
+                return ""
+            case ("run", "cancel", run_id, *_):
+                self.dispatched[int(run_id)]["status"] = "completed"
+                return ""
+            case ("workflow", "run", _, *rest):
+                return self.dispatch(self.flag(rest, "--ref") or "")
+            case ("pr", "view", branch, *_):
+                pr = next((p for p in self.prs.values() if p.branch == branch), None)
+                return None if pr is None else {"number": pr.number, "state": pr.state, "labels": self.labels(pr)}
+            case ("pr", "list", *_):
+                return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN"]
+            case ("pr", "checks", number, *rest):
+                pr = self.prs[int(number)]
+                if "--json" in rest:
+                    return [
+                        {"name": c["name"], "bucket": "pass" if c.get("conclusion") == "SUCCESS" else "fail"}
+                        for c in self.contexts(pr)
+                    ]
+                return "" if self.green(pr) else None
+            case ("pr", "ready", number, *_):
+                self.prs[int(number)].draft = False
+                return ""
+            case ("pr", "merge", number, "--auto", "--squash"):
+                self.prs[int(number)].auto_merge = True
+                return ""
+            case ("pr", "merge", number, "--disable-auto"):
+                self.prs[int(number)].auto_merge = False
+                return ""
+            case ("pr", "edit", number, *rest) if "--remove-label" in rest:
+                self.prs[int(number)].labels.remove(self.flag(rest, "--remove-label") or "")
+                return ""
+            case ("pr", "comment", *_):
+                return ""
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    def rest_merge(self, number: int, rest: list[str]) -> object:
+        """`PUT /pulls/{n}/merge`, pinned: GitHub refuses when the head moved off `sha`."""
+        pr = self.prs[number]
+        sha, title = self.field(rest, "sha"), self.field(rest, "commit_title") or ""
+        if pr.state != "OPEN" or sha != self.head(pr):
+            return subprocess.CompletedProcess(
+                ("gh",), 1, "", "Head branch was modified. Review and try the merge again."
+            )
+        return {"sha": self.squash(pr, sha, title.removesuffix(f" (#{number})"))}
+
+    def dispatch(self, branch: str) -> str:
+        run_id = 100 + len(self.dispatched)
+        made = {
+            "databaseId": run_id,
+            "headBranch": branch,
+            "headSha": self.origin_tip(branch) if self.origin else H,
+            "status": "completed",
+            "conclusion": "success",
+            "jobs": green_run(without=("Mutation testing (shard 1 of 2)", "Mutation testing (shard 2 of 2)", MUT_AGG)),
+        }
+        self.dispatched[run_id] = made
+        self.on_dispatch(self, made)
+        return ""
+
+
+class FakeOps:
+    """The batch's side effects, scripted: main is `self.main`; each `ci`
+    call takes the next verdict and runs `on_ci` (to move main or a head);
+    `merge` squashes onto the current main with the tree the last build
+    planned (or `bad_tree` for a PR in `wrong`)."""
+
+    def __init__(self, verdicts, on_ci=None, wrong=(), lanes_=None, conflict_at=None, dry_run=False):
+        self.main = "m1"
+        self.verdicts = list(verdicts)
+        self.on_ci = on_ci or (lambda ops, n: None)
+        self.wrong = set(wrong)
+        self.lanes = lanes_ or {}
+        self.conflict_at = conflict_at
+        self.dry_run = dry_run
+        self.heads_now: dict[int, str] = {}
+        self.rereads: dict[int, dict] = {}
+        self.builds: list[tuple[str, tuple[int, ...]]] = []
+        self.runs = 0
+        self.finished: list[tuple[int, bool]] = []
+        self.merged: list[int] = []
+        self.landed_by: dict[str, tuple[str, str]] = {}
+        self.single: list[int] = []
+        self.planned: dict[int, str] = {}
+        self.contains_tip = False
+
+    def main_head(self):
+        return self.main
+
+    def await_main(self, base, pr):
+        pass
+
+    def build(self, base, members):
+        self.builds.append((base, tuple(m.number for m in members)))
+        if self.conflict_at is not None and len(members) > self.conflict_at:
+            raise Conflict(self.conflict_at, "f.txt")
+        steps, done = [], []
+        for m in members:
+            self.heads_now.setdefault(m.number, m.head)
+            done.append(str(m.number))
+            tree = f"t{'+'.join(done)}@{base}"
+            self.planned[m.number] = tree
+            steps.append((f"c{'+'.join(done)}@{base}", tree))
+        return Built(base, tuple(steps))
+
+    def local_checks(self, built, members):
+        pass
+
+    def ci(self, built, members):
+        self.runs += 1
+        self.on_ci(self, self.runs)
+        verdict = self.verdicts.pop(0)
+        failed = ("Check (ubuntu-latest)",) if verdict is CIVerdict.RED else ()
+        return CIResult(
+            verdict, self.runs, f"train/{self.runs}", failed, "dropped" if verdict is CIVerdict.ABANDONED else ""
+        )
+
+    def finish(self, result, wait_optional):
+        self.finished.append((result.run_id, wait_optional))
+        return {"run_id": result.run_id, "failed": [], "unfinished": []}
+
+    def heads(self, members):
+        return {m.number: self.heads_now.get(m.number) for m in members}
+
+    def reread(self, pr):
+        return self.rereads.get(pr) or pr_view(number=pr, headRefOid=self.heads_now.get(pr, H))
+
+    def merge(self, member):
+        commit = f"sq{member.number}"
+        tree = "bad" if member.number in self.wrong else self.planned.get(member.number, f"tree-{member.head}")
+        self.landed_by[commit] = (self.main, tree)
+        self.main = commit
+        self.merged.append(member.number)
+        return commit
+
+    def landed(self, commit):
+        return self.landed_by[commit]
+
+    def tree_of(self, head):
+        return f"tree-{head}"
+
+    def contains(self, head, tip):
+        return self.contains_tip
+
+    def required_green(self, member):
+        return True
+
+    def member_lanes(self, member):
+        return self.lanes.get(member.number, {})
+
+    def land_single(self, member):
+        self.single.append(member.number)
+
+
+def members(*numbers: int) -> list[Member]:
+    return [Member(n, f"title {n}", f"{n}" * 40, f"feat/{n}") for n in numbers]

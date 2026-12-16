@@ -1,0 +1,214 @@
+"""The train's git paths against real git: a bare origin, the train's clone of
+it with a worktree per PR, and GitHub faked in process (train_fakes), which
+merges into the origin as GitHub's squash merge does. No network: `gh` on
+PATH is a stub that fails, and every gh command the train runs is answered
+by the fake."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from train_fakes import FakeGitHub
+
+from merge_train import train
+from merge_train.train import GitHubBatch, Member, Receipt, Stop, land, land_batch
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(("git", *args), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class World:
+    """origin.git, the train's checkout `root` and the fake GitHub, all under one test's folder."""
+
+    def __init__(self, base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.base, self.origin, self.root = base, base / "origin.git", base / "root"
+        git(base, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        git(base, "clone", "-q", str(self.origin), str(self.root))
+        (self.root / "f.txt").write_text("one\ntwo\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "base")
+        git(self.root, "push", "-q", "origin", "HEAD:refs/heads/main")
+        stub = base / "bin" / "gh"
+        stub.parent.mkdir()
+        stub.write_text("#!/bin/sh\necho 'gh stub: the fake GitHub answers gh in tests' >&2\nexit 1\n")
+        stub.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{stub.parent}:{train.os.environ['PATH']}")
+        state = base / "state"
+        for name, value in {
+            "ROOT": self.root,
+            "WORKTREES": self.root / ".worktrees",
+            "SCRATCH": state,
+            "HEAVY_LOCK": state / "heavy.lock",
+            "BUNDLES": base / "bundles",
+            "BATCH_WT": self.root / ".worktrees" / "train-batch",
+            "OPTIONAL_FAILURES": state / "main-optional-failures.log",
+            "BUSY": "",
+        }.items():
+            monkeypatch.setattr(train, name, value)
+        self.gate(monkeypatch, ("true",))
+        self.gh = FakeGitHub(monkeypatch, origin=self.origin, work=base / "github", state=state)
+
+    def gate(self, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]) -> None:
+        """The local gate the train runs, with no changed-paths lanes and no target folder."""
+        config = dataclasses.replace(train.CONFIG, quick_gate=command, changed_paths=(), target_env="", docs_gates=())
+        monkeypatch.setattr(train, "CONFIG", config)
+
+    def pr(self, number: int, name: str, path: str, text: str, draft: bool = True) -> Path:
+        """A worktree `name` on branch feat/<name> from origin/main, one commit, pushed, its PR open."""
+        wt = self.root / ".worktrees" / name
+        git(self.root, "fetch", "-q", "origin")
+        git(self.root, "worktree", "add", "-q", "-b", f"feat/{name}", str(wt), "origin/main")
+        (wt / path).write_text(text)
+        git(wt, "add", "-A")
+        git(wt, "commit", "-q", "-m", f"change {path}")
+        git(wt, "push", "-q", "-u", "origin", f"feat/{name}")
+        self.gh.open_pr(number, f"feat/{name}", title=f"feat: change {path}", draft=draft)
+        return wt
+
+    def member(self, number: int) -> Member:
+        pr = self.gh.prs[number]
+        return Member(number, pr.title, self.gh.origin_tip(pr.branch), pr.branch)
+
+    def main(self) -> str:
+        return self.gh.origin_tip("main")
+
+    def log(self, since: str) -> list[str]:
+        return git(self.origin, "log", "--format=%s", f"{since}..main").splitlines()
+
+    def files(self, commit: str) -> list[str]:
+        return git(self.origin, "ls-tree", "--name-only", commit).splitlines()
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    return World(tmp_path, monkeypatch)
+
+
+# --- one PR at a time ----------------------------------------------------------
+
+
+def test_a_pr_behind_main_is_rebased_pushed_merged_and_checked_against_mains_tree(world: World) -> None:
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    moved = world.gh.push_to("main", "m.txt", "M\n", "someone else's change")
+    land("a", ask_coderabbit=False)
+    merged = world.main()
+    assert git(world.origin, "rev-parse", f"{merged}^") == moved
+    assert world.log(moved) == ["feat: change a.txt (#7)"]
+    assert world.files(merged) == ["a.txt", "f.txt", "m.txt"]
+    assert "#7 merged; main holds the tested tree" in "\n".join(world.gh.said)
+    assert ("gh", "pr", "merge", "7", "--auto", "--squash") in world.gh.calls
+    assert not wt.exists()
+    assert (world.base / "bundles" / "feat_a.bundle").is_file()
+    assert "feat/a" not in git(world.origin, "branch", "--format=%(refname:short)").split()
+
+
+def test_a_rebase_conflict_stops_with_the_branch_left_as_it_was(world: World) -> None:
+    wt = world.pr(7, "a", "f.txt", "uno\ntwo\n")
+    head = git(wt, "rev-parse", "HEAD")
+    world.gh.push_to("main", "f.txt", "eins\ntwo\n", "a conflicting change")
+    with pytest.raises(Stop, match="#7: rebase conflict"):
+        land("a", ask_coderabbit=False)
+    assert git(wt, "rev-parse", "HEAD") == head
+    assert git(wt, "status", "--porcelain") == ""
+    assert world.gh.origin_tip("feat/a") == head
+    assert not any(call[1:3] == ("pr", "merge") for call in world.gh.calls)
+
+
+def test_a_push_to_the_branch_during_the_gate_is_refused_by_the_lease(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.push_to("main", "m.txt", "M\n", "main moves, so the train must push")
+    race = "git commit -q --allow-empty -m race && git push -q --force origin HEAD:refs/heads/feat/a && git reset -q --hard HEAD~1"
+    world.gate(monkeypatch, ("sh", "-c", race))
+    with pytest.raises(Stop, match="#7: push failed or bypassed a rule; not marking ready"):
+        land("a", ask_coderabbit=False)
+    assert git(world.origin, "log", "-1", "--format=%s", "feat/a") == "race"
+    assert not any(call[1:3] in {("pr", "ready"), ("pr", "merge")} for call in world.gh.calls)
+
+
+def test_a_merge_whose_tree_differs_from_the_tested_one_stops_before_cleanup(world: World) -> None:
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    world.gh.tamper.add(7)
+    with pytest.raises(Stop, match="#7 merged, but main's tree differs from the tested one"):
+        land("a", ask_coderabbit=False)
+    assert wt.exists()
+    assert "feat/a" in git(world.origin, "branch", "--format=%(refname:short)").split()
+
+
+# --- batches -------------------------------------------------------------------
+
+
+def batch(world: World, numbers: list[int]) -> tuple[Receipt, GitHubBatch]:
+    receipt = Receipt(world.base / "receipt.json", {})
+    ops = GitHubBatch(dry_run=False)
+    try:
+        land_batch([world.member(n) for n in numbers], [], ops, receipt)
+    finally:
+        ops.close()
+    return receipt, ops
+
+
+def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(world: World) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    base = world.main()
+    receipt, _ = batch(world, [1, 2])
+    assert world.log(base) == ["feat: change b.txt (#2)", "feat: change a.txt (#1)"]
+    data = json.loads(receipt.path.read_text())
+    combined = data["attempts"][0]
+    assert data["outcome"] == "landed"
+    assert git(world.origin, "rev-parse", "main^{tree}") == combined["combined_tree"]
+    assert [step["head"] for step in combined["steps"]] == [world.gh.head(world.gh.prs[n]) for n in (1, 2)]
+    assert data["gated"] == [
+        {"commit": world.main(), "tree": combined["combined_tree"], "run_id": 100, "run_kind": "workflow_dispatch"}
+    ]
+    train_branch = world.gh.dispatched[100]["headBranch"]
+    assert train_branch.startswith("train/")
+    assert train_branch not in git(world.origin, "branch", "--format=%(refname:short)").split()
+    assert not train.BATCH_WT.exists()
+
+
+def test_a_head_pushed_during_the_combined_run_merges_nothing(world: World) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    base = world.main()
+    world.gh.on_dispatch = lambda gh, run: gh.push_to("feat/b", "b.txt", "B2\n", "a late fix")
+    with pytest.raises(Stop, match="a PR's head changed since the build .*nothing merged"):
+        batch(world, [1, 2])
+    assert world.main() == base
+
+
+def test_main_moving_during_the_combined_run_rebuilds_on_the_new_main(world: World) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    moved: list[str] = []
+
+    def move_main_once(gh: FakeGitHub, run: dict) -> None:
+        if not moved:
+            moved.append(gh.push_to("main", "m.txt", "M\n", "someone else's change"))
+
+    world.gh.on_dispatch = move_main_once
+    receipt, _ = batch(world, [1, 2])
+    data = json.loads(receipt.path.read_text())
+    assert [attempt["base"] for attempt in data["attempts"]][1] == moved[0]
+    assert world.log(moved[0]) == ["feat: change b.txt (#2)", "feat: change a.txt (#1)"]
+    assert world.files(world.main()) == ["a.txt", "b.txt", "f.txt", "m.txt"]
+    assert len(world.gh.dispatched) == 2
+
+
+def test_a_batch_merge_whose_tree_differs_stops_with_nothing_gated(world: World) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.gh.tamper.add(1)
+    with pytest.raises(Stop, match="#1 merged as .*, but main's tree differs from the tested one"):
+        batch(world, [1, 2])
+    data = json.loads((world.base / "receipt.json").read_text())
+    assert data["gated"] == []
+    assert [entry["pr"] for entry in data["ungated"]] == [1]
+    assert world.gh.prs[2].state == "OPEN"

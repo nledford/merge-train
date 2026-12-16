@@ -1985,22 +1985,23 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
 # --- batches: the real git and GitHub side ------------------------------------
 
 
-def git(*args: str, cwd: Path = ROOT, check: bool = True) -> subprocess.CompletedProcess:
+def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    """git in `cwd`, the checkout (ROOT) by default; a failure stops unless `check` is False."""
     done = subprocess.run(
-        ("git", *args), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
+        ("git", *args), cwd=cwd or ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
     )
     if check and done.returncode:
         raise Stop(f"`git {' '.join(args[:2])}` failed: {(done.stderr or done.stdout).strip()[-300:]}")
     return done
 
 
-def have(sha: str, cwd: Path = ROOT) -> None:
+def have(sha: str, cwd: Path | None = None) -> None:
     """Make sure the object is here, fetching it by id if not."""
     if git("cat-file", "-e", f"{sha}^{{commit}}", cwd=cwd, check=False).returncode:
         git("fetch", "-q", "origin", sha, cwd=cwd)
 
 
-def squash_tree(base: str, head: str, cwd: Path = ROOT) -> str | None:
+def squash_tree(base: str, head: str, cwd: Path | None = None) -> str | None:
     """The tree squashing `head` onto `base` makes (GitHub's squash: a merge
     from their merge base), with no checkout; None on a conflict."""
     done = git("merge-tree", "--write-tree", base, head, cwd=cwd, check=False)
@@ -2011,7 +2012,7 @@ def squash_tree(base: str, head: str, cwd: Path = ROOT) -> str | None:
     return done.stdout.split("\n", 1)[0]
 
 
-def conflicts(base: str, heads: dict[int, str], cwd: Path = ROOT) -> tuple[set[int], set[frozenset[int]]]:
+def conflicts(base: str, heads: dict[int, str], cwd: Path | None = None) -> tuple[set[int], set[frozenset[int]]]:
     """The PRs that conflict with `base` and the pairs that conflict with each
     other, each squashed onto `base` (`git merge-tree`, no checkout). The repo
     has no union-merge files (.gitattributes), so every conflict counts."""
