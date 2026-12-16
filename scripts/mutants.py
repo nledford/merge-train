@@ -33,6 +33,7 @@ from pathlib import Path
 SOURCE = "src/merge_train/"
 TESTS = "src/merge_train/tests/"
 MUTANTS = Path("mutants")
+BASELINE = Path("mutants-baseline.txt")
 CAUGHT = {"killed", "timeout"}
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 RESULT = re.compile(r"^\s+(\S+): (.+)$")
@@ -88,18 +89,32 @@ def mutated_line(orig: list[str], mutant: list[str], def_line: int) -> int | Non
     return None if offset is None else def_line + offset
 
 
+def mutant_names() -> set[str]:
+    """Every mutant mutmut generated, from the .spans files under mutants/."""
+    names = set()
+    for spans_file in MUTANTS.joinpath(SOURCE).rglob("*.py.spans"):
+        module = str(spans_file.relative_to(MUTANTS / "src")).removesuffix(".py.spans").replace("/", ".")
+        spans = json.loads(spans_file.read_text(encoding="utf-8"))["spans"]
+        names.update(f"{module}.{name}" for name in spans if not name.endswith("__mutmut_orig"))
+    return names
+
+
 def selected(base: str) -> list[str]:
-    """The mutants on lines changed since the merge base with `base`, read from mutants/."""
+    """The mutants on lines changed since the merge base with `base`, read
+    from mutants/. A changed file with functions but no spans stops it: its
+    mutants weren't generated, and passing would test nothing."""
     since = git("merge-base", base, "HEAD").strip()
     chosen = []
     for path in git("diff", "--name-only", "--diff-filter=AMR", since, "--", SOURCE).split():
         if not path.endswith(".py") or path.startswith(TESTS):
             continue
         touched = changed_lines(git("diff", "-U0", "--no-color", since, "--", path))
-        spans_file = MUTANTS / f"{path}.spans"
-        if not touched or not spans_file.is_file():
-            continue
         defs = def_lines(Path(path).read_text(encoding="utf-8"))
+        if not touched or not defs:
+            continue
+        spans_file = MUTANTS / f"{path}.spans"
+        if not spans_file.is_file():
+            raise SystemExit(f"mutants: {path} changed but mutmut generated no mutants for it ({spans_file} missing)")
         copy = (MUTANTS / path).read_text(encoding="utf-8").splitlines()
         spans: dict[str, list[int]] = json.loads(spans_file.read_text(encoding="utf-8"))["spans"]
 
@@ -119,35 +134,91 @@ def selected(base: str) -> list[str]:
     return chosen
 
 
+def parse_baseline(text: str) -> dict[str, str]:
+    """BASELINE's entries: `<mutant id> <reason>` per line; `#` lines and
+    blank lines skipped. A missing reason or an id listed twice is an error."""
+    entries: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        name, _, reason = line.strip().partition(" ")
+        if not reason.strip():
+            raise SystemExit(f"mutants: {BASELINE}:{number}: {name} has no reason")
+        if name in entries:
+            raise SystemExit(f"mutants: {BASELINE}:{number}: {name} is listed twice")
+        entries[name] = reason.strip()
+    return entries
+
+
+def judge(
+    chosen: set[str],
+    statuses: dict[str, str],
+    baseline: dict[str, str],
+    base_baseline: set[str] | None,
+    existing: set[str],
+) -> list[str]:
+    """What fails the gate: a chosen mutant with no status (mutmut didn't
+    test it); one missed that the baseline doesn't list; a listed one now
+    caught (remove it: the baseline only shrinks); a listed one that no
+    longer exists; and an entry the base's baseline lacks (`base_baseline`
+    None: the base has none yet, so every entry is new and allowed)."""
+    problems = [f"no result for {name}" for name in sorted(chosen - statuses.keys())]
+    for name in sorted(chosen & statuses.keys()):
+        status = statuses[name]
+        if status not in CAUGHT and name not in baseline:
+            problems.append(f"{status}: {name}")
+        elif status in CAUGHT and name in baseline:
+            problems.append(f"caught now, remove it from {BASELINE}: {name}")
+    problems += [f"{BASELINE} names a mutant that doesn't exist: {name}" for name in sorted(baseline.keys() - existing)]
+    if base_baseline is not None:
+        problems += [f"{BASELINE} gained an entry: {name}" for name in sorted(baseline.keys() - base_baseline)]
+    return problems
+
+
 def results() -> dict[str, str]:
     out = subprocess.run(("mutmut", "results", "--all", "true"), capture_output=True, text=True, check=False).stdout
     return {m.group(1): m.group(2) for m in map(RESULT.match, out.splitlines()) if m}
 
 
+def base_entries(base: str) -> set[str] | None:
+    """The baseline's entries at the merge base with `base`; None when it had no baseline."""
+    since = git("merge-base", base, "HEAD").strip()
+    shown = subprocess.run(("git", "show", f"{since}:{BASELINE}"), capture_output=True, text=True, check=False)
+    return set(parse_baseline(shown.stdout)) if shown.returncode == 0 else None
+
+
 def main(argv: list[str]) -> int:
     full = argv[:1] == ["--full"]
     if full:
-        rest, chosen = argv[1:], []
+        base, rest = "origin/main", argv[1:]
     else:
         base, rest = (argv[0], argv[1:]) if argv and not argv[0].startswith("-") else ("origin/main", argv)
-        subprocess.run(("mutmut", "run", *rest, GENERATE_ONLY), capture_output=True, check=False)
-        chosen = selected(base)
-        if not chosen:
-            print(f"mutants: no mutant on a line changed since {base}")
-            return 0
-        print(f"mutants: {len(chosen)} mutants on lines changed since {base}")
-    done = subprocess.run(("mutmut", "run", *rest, *chosen), capture_output=True, text=True, check=False)
-    if done.returncode:
-        print((done.stdout + done.stderr)[-3000:])
+    generated = subprocess.run(("mutmut", "run", *rest, GENERATE_ONLY), capture_output=True, text=True, check=False)
+    if "nothing matches" not in generated.stdout + generated.stderr:
+        print((generated.stdout + generated.stderr)[-3000:])
+        print("mutants: generating the mutants failed")
         return 1
-    wanted = set(chosen)
-    statuses = {name: status for name, status in results().items() if full or name in wanted}
-    missed = sorted((name, status) for name, status in statuses.items() if status not in CAUGHT)
-    for name, status in missed:
-        print(f"{status}: {name}")
-    caught = len(statuses) - len(missed)
-    print(f"mutants: {len(statuses)} tested, {caught} caught, {len(missed)} missed (`mutmut show <name>` shows one)")
-    return 1 if missed else 0
+    existing = mutant_names()
+    chosen = sorted(existing) if full else selected(base)
+    print(f"mutants: {len(chosen)} mutants {'in total' if full else f'on lines changed since {base}'}")
+    if chosen:
+        done = subprocess.run(("mutmut", "run", *rest, *chosen), capture_output=True, text=True, check=False)
+        if done.returncode:
+            print((done.stdout + done.stderr)[-3000:])
+            return 1
+    baseline = parse_baseline(BASELINE.read_text(encoding="utf-8")) if BASELINE.is_file() else {}
+    statuses = results()
+    problems = judge(set(chosen), statuses, baseline, None if full else base_entries(base), existing)
+    for problem in problems:
+        print(problem)
+    tested = [name for name in chosen if name in statuses]
+    caught = sum(statuses[name] in CAUGHT for name in tested)
+    listed = sum(name in baseline for name in tested if statuses[name] not in CAUGHT)
+    print(
+        f"mutants: {len(tested)} tested, {caught} caught, {listed} missed and in the baseline, "
+        f"{len(problems)} problems (`mutmut show <name>` shows a mutant)"
+    )
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
