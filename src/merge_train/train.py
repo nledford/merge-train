@@ -537,6 +537,10 @@ IGNORED_JOBS = CONFIG.ignored_job_prefixes
 # place. The names are pinned by the ruleset, so they don't drift. Other
 # required checks (red-first, the title) are other workflows' and never in a
 # CI run. `CI_SHARDS` are the feeders whose drop excuses the aggregate's failure.
+# Required checks another workflow reports (a title check, red-first): never
+# in a CI run, so never waited for there. Every other required check is the
+# CI workflow's, and a run is green only once it is listed and passed.
+OTHER_WORKFLOW_CHECKS = CONFIG.other_workflow_checks
 CI_FEEDERS: dict[str, tuple[str, ...]] = {check: f.needs + f.shards for check, f in CONFIG.feeders.items()}
 CI_SHARDS: dict[str, tuple[str, ...]] = {check: f.shards for check, f in CONFIG.feeders.items()}
 # Part of the annotation GitHub puts on a job it canceled unstarted, for want
@@ -664,7 +668,7 @@ def judge_jobs(
     if dropped_all:
         return JobsVerdict(MainCI.PENDING, dropped_all, optional_failures, attempt, capacity)
     listed = {j.get("name") for j in jobs}
-    missing = [name for name in CI_FEEDERS if name in required and name not in listed]
+    missing = [name for name in required if name not in OTHER_WORKFLOW_CHECKS and name not in listed]
     if not gating or (missing and not run_done):
         return JobsVerdict(MainCI.PENDING, (), optional_failures, attempt)
     if all(j.get("status") == "completed" and (j.get("conclusion") or "").lower() in PASSED_JOB for j in gating):
@@ -1219,7 +1223,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
         run("git", "rebase", "--abort", cwd=wt, check=False)
         raise Stop(f"#{pr}: rebase conflict")
     lane = changed_lanes(wt, ORIGIN_MAIN, "HEAD")
-    if lane.get("docs-only") == "true":
+    if lane.get("docs-only") == "true" and DOCS_CHECKS:
         docs_checks(wt, pr)
     else:
         quick_ci(wt, pr)
@@ -1280,7 +1284,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                 # red-first or the title failing is never one.
                 dropped_maybe = (
                     verdict is Wait.CHECK_FAILED
-                    and all(name in CI_FEEDERS for name in failed_checks(view, required_names()))
+                    and all(name not in OTHER_WORKFLOW_CHECKS for name in failed_checks(view, required_names()))
                 ) or (verdict is Wait.KEEP_WAITING and cancelled_required(view, required_names()))
                 extra = pr_dropped(branch, tested) if dropped_maybe else None
                 if extra is not None:
@@ -1642,7 +1646,7 @@ def dispatch_required(required: frozenset[str]) -> tuple[frozenset[str], frozens
     gate the combined run, and the rest (red-first and the title are other
     workflows, the mutation check pull_request-only), which each member's own
     head passed."""
-    gated = frozenset(name for name in required if name in CI_FEEDERS and name not in PR_ONLY)
+    gated = frozenset(name for name in required if name not in OTHER_WORKFLOW_CHECKS and name not in PR_ONLY)
     return gated, required - gated
 
 
@@ -2148,7 +2152,7 @@ class GitHubBatch:
         target_env(BATCH_WT)
         label = "batch-" + "-".join(str(m.number) for m in members)
         lane = changed_lanes(BATCH_WT, built.base, "HEAD")
-        if lane.get("docs-only") == "true":
+        if lane.get("docs-only") == "true" and DOCS_CHECKS:
             docs_checks(BATCH_WT, label)
         else:
             quick_ci(BATCH_WT, label)

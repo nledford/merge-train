@@ -37,6 +37,8 @@ required = [
 ]
 red_first = "Red-first check"
 pr_only = ["Mutation testing (changed code)"]
+# Required checks other workflows report, never in a CI run.
+other_workflow_checks = ["Red-first check", "Pull request title"]
 ignored_job_prefixes = ["Mutation testing (daily"]
 dispatch_only_job_prefixes = ["Mutation testing (full"]
 

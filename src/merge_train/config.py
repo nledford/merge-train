@@ -53,6 +53,7 @@ class Config:
     required_checks: frozenset[str]
     red_first_check: str
     pr_only_checks: frozenset[str]
+    other_workflow_checks: frozenset[str]
     feeders: Mapping[str, Feeders]
     ignored_job_prefixes: tuple[str, ...]
     dispatch_only_job_prefixes: tuple[str, ...]
@@ -198,6 +199,7 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
     required = frozenset(ci.texts("required"))
     red_first = ci.text("red_first", "", empty=True)
     pr_only = frozenset(ci.texts("pr_only"))
+    other = frozenset(ci.texts("other_workflow_checks"))
     ignored = ci.texts("ignored_job_prefixes")
     dispatch_only = ci.texts("dispatch_only_job_prefixes")
     feeders = _feeders(ci, ci.take("feeders", {}))
@@ -205,7 +207,7 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
     if not isinstance(lanes, dict) or not all(isinstance(v, str) and v.strip() for v in lanes.values()):
         raise ci.error("[ci.lanes] must map job-name prefixes to lane names")
     ci.done()
-    for what, names in (("red_first", {red_first} - {""}), ("pr_only", pr_only), ("feeders", set(feeders))):
+    for what, names in (("red_first", {red_first} - {""}), ("pr_only", pr_only), ("other_workflow_checks", other), ("feeders", set(feeders))):
         stray = sorted(names - required)
         if stray:
             raise ci.error(f"[ci] {what} names checks not in [ci] required: {', '.join(stray)}")
@@ -245,6 +247,7 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
         required_checks=required,
         red_first_check=red_first,
         pr_only_checks=pr_only,
+        other_workflow_checks=other,
         feeders=MappingProxyType(feeders),
         ignored_job_prefixes=ignored,
         dispatch_only_job_prefixes=dispatch_only,

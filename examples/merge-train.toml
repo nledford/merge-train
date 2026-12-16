@@ -56,6 +56,10 @@ red_first = ""
 # Required checks CI reports only on a pull_request run, never on the
 # dispatched run a batch is tested on; each member's own head passed them.
 pr_only = []
+# Required checks another workflow reports (a title check, red-first): never
+# in a CI run, so never waited for there. Every other required check is the
+# CI workflow's: a run is green only once each is listed and passed.
+other_workflow_checks = ["Pull request title"]
 # Job-name prefixes whose failure is never reported as an optional failure
 # (a scheduled job sharing the workflow, say).
 ignored_job_prefixes = []
@@ -66,7 +70,7 @@ dispatch_only_job_prefixes = []
 # For each required check the CI workflow reports: the jobs it needs (by
 # name prefix). `needs` gate it; `shards` gate it too, and when GitHub never
 # started one, the check's own failure is excused and the run rerun. A check
-# with no entry gates only on its own job.
+# with no entry gates on its own job alone, which the run waits for by name.
 [ci.feeders."Tests"]
 needs = ["Changed paths"]
 shards = ["Tests (shard "]
@@ -81,7 +85,8 @@ shards = ["Tests (shard "]
 # required: the local gate the train runs on a rebased branch, and on a
 # batch's combined tree, before anything is pushed.
 quick = ["just", "verify"]
-# Run instead of `quick` when changed_paths reports docs-only=true, in order.
+# Run instead of `quick` when changed_paths reports docs-only=true, in order;
+# with none, a docs-only change runs `quick` too.
 docs = [["just", "docs-check"]]
 # A command given BASE and HEAD that prints key=value lanes, including
 # docs-only=true|false. Empty by default: every change runs `quick`.
