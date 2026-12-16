@@ -13,6 +13,7 @@ all, and the train then polls.
 
 from __future__ import annotations
 
+import itertools
 import json
 import subprocess
 from collections.abc import Callable, Sequence
@@ -329,15 +330,49 @@ class FakeGitHub:
     def run(self, args, **kwargs) -> subprocess.CompletedProcess:
         if not args or args[0] != "gh":
             return REAL_RUN(args, **kwargs)
-        self.check_repo(tuple(args), kwargs.get("env"))
+        self.check_call(tuple(args), kwargs)
         self.calls.append(tuple(args))
         answer = self.answer(tuple(args[1:]))
         if isinstance(answer, subprocess.CompletedProcess):
+            done = answer
+        elif answer is None:
+            done = subprocess.CompletedProcess(args, 1, "", "fake gh: not found")
+        else:
+            answer = self.only_asked(tuple(args), answer)
+            done = subprocess.CompletedProcess(args, 0, answer if isinstance(answer, str) else json.dumps(answer), "")
+        return self.as_subprocess_would(done, kwargs)
+
+    def check_call(self, args: tuple[str, ...], kwargs: dict) -> None:
+        """What every gh call the train makes must carry, as the unattended
+        train needs it: the configured repository, no pager, no terminal to
+        prompt on, and a time limit."""
+        self.check_repo(args, kwargs.get("env"))
+        assert (kwargs.get("env") or {}).get("GH_PAGER") == "cat", f"gh {args[1:3]} may page its output"
+        assert kwargs.get("stdin") is subprocess.DEVNULL, f"gh {args[1:3]} may prompt on the terminal"
+        assert kwargs.get("timeout"), f"gh {args[1:3]} has no time limit"
+
+    def only_asked(self, args: tuple[str, ...], answer: object) -> object:
+        """gh prints only the --json fields asked for, and refuses --json with none."""
+        if "--json" not in args:
             return answer
-        if answer is None:
-            return subprocess.CompletedProcess(args, 1, "", "fake gh: not found")
-        out = answer if isinstance(answer, str) else json.dumps(answer)
-        return subprocess.CompletedProcess(args, 0, out, "")
+        fields = self.flag(args, "--json")
+        assert fields and not fields.startswith("-"), f"--json with no fields: {args}"
+        wanted = set(fields.split(","))
+
+        def only(item: object) -> object:
+            return {k: v for k, v in item.items() if k in wanted} if isinstance(item, dict) else item
+
+        return [only(item) for item in answer] if isinstance(answer, list) else only(answer)
+
+    @staticmethod
+    def as_subprocess_would(done: subprocess.CompletedProcess, kwargs: dict) -> subprocess.CompletedProcess:
+        """What subprocess.run hands back for these keyword arguments: output
+        only when captured, and bytes unless `text`."""
+        captured = kwargs.get("capture_output") or kwargs.get("stdout") is subprocess.PIPE
+        out, err = (done.stdout, done.stderr) if captured else (None, None)
+        if captured and not kwargs.get("text"):
+            out, err = out.encode(), err.encode()
+        return subprocess.CompletedProcess(done.args, done.returncode, out, err)
 
     def check_repo(self, args: tuple[str, ...], env: dict[str, str] | None) -> None:
         """A gh command names its repository by `--repo`, else GH_REPO, else
@@ -345,6 +380,9 @@ class FakeGitHub:
         repo-scoped call that doesn't name the configured one either way.
         `gh api` names it in its path or its GraphQL variables instead."""
         if args[1] == "api":
+            for before, arg in itertools.pairwise(args):
+                if "=" in arg and not arg.startswith("repos/"):
+                    assert before in {"-f", "-F"}, f"gh api argument {arg!r} without -f or -F: {args}"
             path = next((a for a in args[2:] if a.startswith("repos/")), "")
             assert not path or path.startswith(f"repos/{train.CONFIG.repo}/"), f"gh api on another repo: {args}"
             owner, name = self.field(args, "owner"), self.field(args, "name")
@@ -403,11 +441,11 @@ class FakeGitHub:
                 self.annotations_read.append(job_id)
                 return self.annotations.get(job_id, [])
             case ("run", "list", *rest):
+                if self.flag(rest, "--workflow") != train.CONFIG.workflow:
+                    return []
                 if self.flag(rest, "--event") == "workflow_dispatch":
                     branch = self.flag(rest, "--branch")
                     return [r for r in self.dispatched.values() if branch in {None, r["headBranch"]}]
-                if self.flag(rest, "--workflow") != train.CONFIG.workflow:
-                    return []
                 if self.flag(rest, "--branch") != train.MAIN or not self.on_main(self.flag(rest, "--commit")):
                     return []
                 _, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]

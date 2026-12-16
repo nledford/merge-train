@@ -167,7 +167,7 @@ def run(*args: str, cwd: Path | None = None, check: bool = True) -> str:
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
-            env=gh_env() if args and args[0] == "gh" else None,
+            env=gh_env(),  # harmless to anything but gh, which needs it
             check=False,
             timeout=gh_limit(args),
         )
@@ -855,9 +855,7 @@ OPEN_PRS_FIELDS = "number,title,body,isDraft,baseRefName,headRefName,labels"
 
 def open_prs() -> list[dict] | None:
     """Every open PR with what the slot count needs; None on a gh error."""
-    answer = gh_json(
-        "pr", "list", "--repo", "/".join(REPO), "--state", "open", "--limit", "200", "--json", OPEN_PRS_FIELDS
-    )
+    answer = gh_json("pr", "list", "--state", "open", "--limit", "200", "--json", OPEN_PRS_FIELDS)
     return answer if isinstance(answer, list) else None
 
 
@@ -875,7 +873,7 @@ def unpark(pr: int) -> None:
     reason = refusal(prs, counted)
     if reason:
         raise Stop(f"{reason}; #{pr} stays parked")
-    run("gh", "pr", "edit", str(pr), "--repo", "/".join(REPO), "--remove-label", PARKED)
+    run("gh", "pr", "edit", str(pr), "--remove-label", PARKED)
     say(f"#{pr} unparked")
 
 
@@ -1095,7 +1093,7 @@ def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> float:
     reruns.attempt = verdict.attempt
     try:
         done = subprocess.run(
-            ("gh", "run", "rerun", str(run_id), "--failed", "--repo", "/".join(REPO)),
+            ("gh", "run", "rerun", str(run_id), "--failed"),
             env=gh_env(),
             capture_output=True,
             text=True,
@@ -2103,7 +2101,7 @@ def batch_pr(pr: int) -> dict | None:
 def required_buckets(pr: int) -> list[dict] | None:
     """`gh pr checks --required --json name,bucket` on the PR's head (GitHub's
     newest result per check, as the ruleset reads it); None on a failed read."""
-    answer = gh_json("pr", "checks", str(pr), "--repo", "/".join(REPO), "--required", "--json", "name,bucket")
+    answer = gh_json("pr", "checks", str(pr), "--required", "--json", "name,bucket")
     return answer if isinstance(answer, list) else None
 
 
@@ -2172,7 +2170,7 @@ class GitHubBatch:
         if push.returncode or re.search(r"bypass", push.stderr, re.IGNORECASE):
             raise Stop(f"push of {branch} failed or bypassed a rule: {push.stderr.strip()[-300:]}")
         self.live[branch] = None
-        run("gh", "workflow", "run", CONFIG.workflow_file, "--repo", "/".join(REPO), "--ref", branch)
+        run("gh", "workflow", "run", CONFIG.workflow_file, "--ref", branch)
         found = self.find_run(branch, built.commit)
         if found is None:
             return CIResult(
@@ -2185,9 +2183,7 @@ class GitHubBatch:
         while True:
             view = read_retrying(
                 f"run {run_id}",
-                lambda: gh_json(
-                    "run", "view", str(run_id), "--repo", "/".join(REPO), "--json", "databaseId,status,conclusion"
-                ),
+                lambda: gh_json("run", "view", str(run_id), "--json", "databaseId,status,conclusion"),
             )
             got = read_jobs(view, gated) if isinstance(view, dict) else None
             if got is not None:
@@ -2215,7 +2211,7 @@ class GitHubBatch:
         deadline = time.monotonic() + DISPATCH_FIND_S
         while time.monotonic() < deadline:
             runs = gh_json(
-                "run", "list", "--repo", "/".join(REPO), "--workflow", CONFIG.workflow, "--branch", branch,
+                "run", "list", "--workflow", CONFIG.workflow, "--branch", branch,
                 "--event", "workflow_dispatch", "--json", "databaseId,status,conclusion,headSha",
             )  # fmt: skip
             mine = [r for r in runs if r.get("headSha") == commit] if isinstance(runs, list) else []
@@ -2259,10 +2255,10 @@ class GitHubBatch:
     def drop(self, branch: str) -> None:
         run_id = self.live.pop(branch, None)
         if run_id:
-            run("gh", "run", "cancel", str(run_id), "--repo", "/".join(REPO), check=False)
+            run("gh", "run", "cancel", str(run_id), check=False)
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
-                view = gh_json("run", "view", str(run_id), "--repo", "/".join(REPO), "--json", "status")
+                view = gh_json("run", "view", str(run_id), "--json", "status")
                 if isinstance(view, dict) and view.get("status") == "completed":
                     break
                 time.sleep(10)
@@ -2382,7 +2378,7 @@ def run_batch(numbers: list[int], dry_run: bool) -> None:
         leftover = read_retrying(
             "the dispatched CI runs",
             lambda: gh_json(
-                "run", "list", "--repo", "/".join(REPO), "--workflow", CONFIG.workflow, "--event", "workflow_dispatch",
+                "run", "list", "--workflow", CONFIG.workflow, "--event", "workflow_dispatch",
                 "--limit", "50", "--json", "headBranch,databaseId,status",
             ),
         )  # fmt: skip

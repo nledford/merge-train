@@ -152,7 +152,7 @@ def test_unpark_removes_the_label_then_says_so(gh: list[tuple[str, ...]], monkey
     monkeypatch.setattr(train, "open_prs", lambda: [*counted(1, 2, 3), pr(7, "parked", "behaviour")])
     unpark(7)
     assert gh == [
-        ("gh", "pr", "edit", "7", "--repo", "nledford/Ladderback", "--remove-label", "parked"),
+        ("gh", "pr", "edit", "7", "--remove-label", "parked"),
         ("say", "#7 unparked"),
     ]
 
