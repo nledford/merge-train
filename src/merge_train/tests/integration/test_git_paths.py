@@ -158,6 +158,38 @@ def test_a_docs_only_change_runs_the_quick_gate_when_no_docs_gate_is_configured(
     assert not any(call[1:3] == ("pr", "ready") for call in world.gh.calls)
 
 
+@pytest.mark.parametrize(("lane", "ran"), [("docs-only=true", "sh -c pwd"), ("docs-only=false", "quick-ci")])
+def test_a_docs_only_change_runs_the_docs_gate_and_any_other_the_quick_gate(
+    world: World, monkeypatch: pytest.MonkeyPatch, lane: str, ran: str
+) -> None:
+    """The lanes command compares main with the rebased head, in the PR's
+    worktree, and the docs gate runs only for a docs-only change."""
+    wt = world.pr(7, "a", "a.md", "docs\n")
+    lanes = f'test "$1" = origin/main && test "$2" = HEAD && test -d .git -o -f .git && echo {lane}'
+    world.gate(monkeypatch, ("false",), changed_paths=("sh", "-c", lanes, "sh"))
+    monkeypatch.setattr(train, "DOCS_CHECKS", (("sh", "-c", "pwd -P > docs-ran; false"),))
+    with pytest.raises(Stop, match=f"#7 {ran}"):
+        land("a", ask_coderabbit=False)
+    assert ((wt / "docs-ran").is_file(), ran) in {(True, "sh -c pwd"), (False, "quick-ci")}
+
+
+def test_a_rebase_onto_main_keeps_git_quiet_and_unattended(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rebase's output is captured (the train's log reads only its own lines)."""
+    world.pr(7, "a", "a.md", "a\n")
+    world.gh.push_to("main", "m.txt", "m\n", "main moves")
+    seen: list[dict] = []
+    real = train.subprocess.run
+
+    def spy(args, **kwargs):
+        if tuple(args[:2]) == ("git", "rebase"):
+            seen.append(kwargs)
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(train.subprocess, "run", spy)
+    land("a", ask_coderabbit=False)
+    assert seen and all(k.get("capture_output") is True and k.get("check") is False for k in seen)
+
+
 # --- batches -------------------------------------------------------------------
 
 
