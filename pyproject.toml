@@ -1,8 +1,10 @@
 [project]
 name = "merge-train"
 version = "0.1.0"
-description = "Lands Ladderback pull requests one at a time or in verified batches."
+description = "Lands a GitHub repository's pull requests one at a time or in verified batches."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.15"
 dependencies = []
 
