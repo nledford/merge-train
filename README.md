@@ -63,10 +63,10 @@ Every workflow is a [`just`](https://just.systems) recipe, and CI runs the same 
 |---|---|
 |`just setup`|Installs the locked dev tools and the git hooks in `.githooks/`|
 |`just fmt`, `just fmt-check`|Formats the code; checks it is formatted|
-|`just lint`|ruff's lints and formatting check, and ty's type check|
+|`just lint`, `just lint-workflows`|ruff's lints and formatting check, and ty's type check; actionlint on the workflows|
 |`just test-unit`, `test-integration`, `test-features`|The decisions with a fake GitHub; real git in throwaway repositories; the rules as Given/When/Then scenarios (pytest-bdd)|
 |`just test`|All three suites|
-|`just mutants [base]`, `just mutants-full`|mutmut on the functions changed since `base` (default `origin/main`); on everything|
+|`just mutants [base]`, `just mutants-full`|mutmut on the lines changed since `base` (default `origin/main`), against `mutants-baseline.txt`; on everything|
 |`just red-first [base]`|Checks a behavior branch's first commit is a `test:` commit whose tests fail|
 |`just check-pr-title TITLE`|Checks a title is a Conventional Commit|
 |`just verify`|`fmt-check`, `lint`, `test` and `build`: run before a push|
