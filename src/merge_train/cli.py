@@ -29,13 +29,17 @@ from merge_train.config import ConfigError
 HERE = Path(__file__).resolve().parent
 
 
+# The test tools the self-test fetches, at uv.lock's versions (a test checks).
+SELF_TEST_TOOLS = ("pytest==9.2.0", "pytest-bdd==9.0.1")
+
+
 def self_test() -> int:
     """The shipped tests (unit, integration and features), run against the
     installed package with this interpreter. They read their own
     configuration (tests/merge-train.toml), never the user's."""
     env = {**os.environ, "PYTHONPATH": str(HERE.parent), "PYTHONDONTWRITEBYTECODE": "1"}
     command = (
-        *("uvx", "--python", sys.executable, "--with", "pytest", "--with", "pytest-bdd", "pytest"),
+        *("uvx", "--python", sys.executable, *(f"--with={tool}" for tool in SELF_TEST_TOOLS), "pytest"),
         *("-q", "-p", "no:cacheprovider", str(HERE / "tests")),
     )
     # Not the package's own folder: installed, it sits in uv's cache, where uv refuses to run.
