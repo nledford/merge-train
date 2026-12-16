@@ -1,0 +1,31 @@
+Feature: Unread reviews
+  The train says each review and each failed required check on any open PR
+  once, parked PRs too, and a PR with a review it hasn't said can't join a
+  batch: someone has to read it first.
+
+  Scenario: A review on a parked PR is said once
+    Given PR #7 is open and parked
+    And "reviewer" requested changes on PR #7
+    When the train watches the open PRs twice
+    Then it says "unread review on #7 by reviewer (CHANGES_REQUESTED)" once
+
+  Scenario: A failed required check is said and a failed optional one isn't
+    Given PR #5 is open
+    And its required check "Check (ubuntu-latest)" failed
+    And its optional check "Service managers (launchd)" failed
+    When the train watches the open PRs twice
+    Then it says "#5 check failed: Check (ubuntu-latest)" once
+    And it says nothing about "Service managers (launchd)"
+
+  Scenario: A PR with an unread review can't join a batch
+    Given PR #1 is open and ready
+    And "reviewer" commented on PR #1
+    When PR #1 is checked for a batch
+    Then it is refused with "unread review by reviewer"
+
+  Scenario: A ready PR whose reviews were all said can join a batch
+    Given PR #1 is open and ready
+    And "reviewer" commented on PR #1
+    When the train watches the open PRs twice
+    And PR #1 is checked for a batch
+    Then it fits
