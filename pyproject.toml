@@ -1,0 +1,19 @@
+[project]
+name = "merge-train"
+version = "0.1.0"
+description = "Lands Ladderback pull requests one at a time or in verified batches."
+requires-python = ">=3.15"
+dependencies = []
+
+[project.scripts]
+merge-train = "merge_train.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "ruff", "ty"]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["src/merge_train/tests"]
