@@ -53,6 +53,9 @@ def _clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key)
     for key, value in GIT_IDENTITY.items():
         monkeypatch.setenv(key, value)
+    # Nor the shell's gh settings: the train must set the pager and the repository itself.
+    for key in ("GH_PAGER", "PAGER", "GH_REPO"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     monkeypatch.chdir(tmp_path)
 

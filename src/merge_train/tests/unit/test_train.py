@@ -1151,13 +1151,16 @@ def test_a_required_ci_check_with_no_feeders_entry_waits_until_it_is_listed(monk
     assert judge_jobs([_job("Lint"), _job("Tests")], required).ci is MainCI.GREEN
 
 
-def test_a_failed_required_job_with_no_shards_isnt_excused_by_another_jobs_drop() -> None:
-    """Only a check's own shards excuse its failure; a check with none
-    (Check (ubuntu-latest)) fails red even while a shard elsewhere was dropped."""
-    jobs = _green_run(
-        _job("Check (ubuntu-latest)", conclusion="failure"), _dropped("Mutation testing (shard 1 of 2)", 9)
-    )
-    assert judge_jobs(jobs, REQUIRED_FALLBACK, {9}, NOW, True).ci is MainCI.RED
+def test_a_failed_required_job_with_no_shards_isnt_excused_by_another_jobs_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a check's own shards excuse its failure: a failing check with no
+    feeders entry is red even while another required job was dropped."""
+    monkeypatch.setattr(train, "CI_FEEDERS", {})
+    monkeypatch.setattr(train, "CI_SHARDS", {})
+    monkeypatch.setattr(train, "OTHER_WORKFLOW_CHECKS", frozenset())
+    jobs = [_job("Lint", conclusion="failure"), _dropped("Tests", 9)]
+    assert judge_jobs(jobs, frozenset({"Lint", "Tests"}), {9}, NOW, True).ci is MainCI.RED
 
 
 def test_a_nameless_failed_job_is_an_optional_failure_even_beside_an_ignored_prefix(
@@ -1166,3 +1169,58 @@ def test_a_nameless_failed_job_is_an_optional_failure_even_beside_an_ignored_pre
     monkeypatch.setattr(train, "IGNORED_JOBS", ("X",))
     jobs = [*_green_run(), {"status": "completed", "conclusion": "failure"}]
     assert judge_jobs(jobs, REQUIRED_FALLBACK).optional_failures == ("?",)
+
+
+def test_required_names_reads_the_rules_once_and_falls_back_to_the_configured_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said: list[str] = []
+    asked: list[tuple[str, ...]] = []
+    monkeypatch.setattr(train, "say", said.append)
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "gh_json", lambda *args: asked.append(args) or [])
+    assert train.required_names() == REQUIRED_FALLBACK
+    assert train.required_names() == REQUIRED_FALLBACK
+    assert asked == [("api", f"repos/{train.CONFIG.repo}/rules/branches/{train.MAIN}")]
+    assert said == [f"the rules API gave no required checks; using {train.CONFIG.source}'s list"]
+
+
+def test_required_names_takes_the_rules_when_they_name_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Lint"}]}}]
+    monkeypatch.setattr(train, "say", said.append)
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "REQUIRED_FALLBACK", frozenset())
+    monkeypatch.setattr(train, "gh_json", lambda *args: rules)
+    assert (train.required_names(), said) == (frozenset({"Lint"}), [])
+
+
+def test_required_names_stops_with_no_rules_and_no_configured_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "REQUIRED_FALLBACK", frozenset())
+    monkeypatch.setattr(train, "gh_json", lambda *args: None)
+    with pytest.raises(Stop) as stopped:
+        train.required_names()
+    assert str(stopped.value) == (
+        f"the rules API gave no required checks and {train.CONFIG.source} lists none in [ci] required"
+    )
+
+
+@pytest.mark.parametrize("status", ["in_progress", "completed"])
+def test_dropping_a_combined_run_cancels_it_and_waits_only_until_it_ends(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """A run still going is canceled and seen to end at once; a finished one
+    refuses the cancel, which isn't a failure."""
+    from train_fakes import FakeGitHub
+
+    gh = FakeGitHub(monkeypatch)
+    gh.dispatch("train/x")
+    gh.dispatched[100]["status"] = status
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = 100
+    ops.drop("train/x")
+    assert ("gh", "run", "cancel", "100") in gh.calls
+    assert ("gh", "run", "view", "100", "--json", "status") in gh.calls
+    assert (gh.dispatched[100]["status"], gh.clock.monotonic(), ops.live) == ("completed", 0, {})
+    assert gh.said[-1].startswith("couldn't delete train/x: ")

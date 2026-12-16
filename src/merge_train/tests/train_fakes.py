@@ -20,7 +20,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -346,6 +346,7 @@ class FakeGitHub:
         """What every gh call the train makes must carry, as the unattended
         train needs it: the configured repository, no pager, no terminal to
         prompt on, and a time limit."""
+        self.check_argv(args)
         self.check_repo(args, kwargs.get("env"))
         assert (kwargs.get("env") or {}).get("GH_PAGER") == "cat", f"gh {args[1:3]} may page its output"
         assert kwargs.get("stdin") is subprocess.DEVNULL, f"gh {args[1:3]} may prompt on the terminal"
@@ -374,6 +375,61 @@ class FakeGitHub:
             return done
         return subprocess.CompletedProcess(done.args, done.returncode, done.stdout.encode(), done.stderr.encode())
 
+    # gh's command line, as far as the train uses it: per command, the
+    # positional arguments it takes, the flags with a value, the flags
+    # without one, and the flags (with the value, when one is required) it
+    # must carry. An unknown flag, a stray positional or a flag missing its
+    # value fails the test, as gh itself refuses them.
+    GH_COMMANDS: ClassVar[dict[tuple[str, str], tuple[int, set[str], set[str], dict[str, str | None]]]] = {
+        ("pr", "list"): (
+            0,
+            {"--state", "--limit", "--json"},
+            set(),
+            {"--state": "open", "--limit": "200", "--json": None},
+        ),
+        ("pr", "checks"): (1, {"--json"}, {"--required"}, {"--required": None}),
+        ("pr", "view"): (1, {"--json", "--jq"}, set(), {"--json": None}),
+        ("pr", "ready"): (1, set(), set(), {}),
+        ("pr", "merge"): (1, set(), {"--auto", "--squash", "--disable-auto"}, {}),
+        ("pr", "edit"): (1, {"--remove-label"}, set(), {"--remove-label": None}),
+        ("pr", "comment"): (1, {"--body"}, set(), {"--body": None}),
+        ("run", "list"): (
+            0,
+            {"--workflow", "--branch", "--event", "--commit", "--json", "--limit"},
+            set(),
+            {"--workflow": None, "--json": None},
+        ),
+        ("run", "view"): (1, {"--json"}, set(), {"--json": None}),
+        ("run", "rerun"): (1, set(), {"--failed"}, {"--failed": None}),
+        ("run", "cancel"): (1, set(), set(), {}),
+        ("workflow", "run"): (1, {"--ref"}, set(), {"--ref": None}),
+    }
+
+    def check_argv(self, args: tuple[str, ...]) -> None:
+        """Refuse a gh command line gh would refuse, or one missing what the train needs."""
+        assert all(isinstance(a, str) for a in args), f"a gh argument isn't a string: {args}"
+        if args[1] == "api":
+            return
+        spec = self.GH_COMMANDS.get(args[1:3])
+        assert spec is not None, f"unknown gh command: {args}"
+        positionals, valued, bare, required = spec
+        found: dict[str, str | None] = {}
+        rest, extra = list(args[3:]), []
+        while rest:
+            arg = rest.pop(0)
+            if arg in valued:
+                assert rest and not rest[0].startswith("-"), f"gh {arg} without a value: {args}"
+                found[arg] = rest.pop(0)
+            elif arg in bare:
+                found[arg] = None
+            else:
+                assert not arg.startswith("-"), f"gh {' '.join(args[1:3])} has no flag {arg}: {args}"
+                extra.append(arg)
+        assert len(extra) == positionals, f"gh {' '.join(args[1:3])} takes {positionals} positional(s): {args}"
+        for flag, value in required.items():
+            assert flag in found, f"gh {' '.join(args[1:3])} without {flag}: {args}"
+            assert value is None or found[flag] == value, f"gh {flag} {found[flag]!r}, not {value!r}: {args}"
+
     def check_repo(self, args: tuple[str, ...], env: dict[str, str] | None) -> None:
         """A gh command names its repository by `--repo`, else GH_REPO, else
         the working directory's remote, which may be any repository: refuse a
@@ -383,6 +439,10 @@ class FakeGitHub:
             for before, arg in itertools.pairwise(args):
                 if "=" in arg and not arg.startswith("repos/"):
                     assert before in {"-f", "-F"}, f"gh api argument {arg!r} without -f or -F: {args}"
+                if before in {"-f", "-F"}:
+                    assert "=" in arg, f"gh api {before} without key=value: {args}"
+            if args[2] == "graphql":
+                assert self.field(args, "query"), f"gh api graphql without a query: {args}"
             path = next((a for a in args[2:] if a.startswith("repos/")), "")
             assert not path or path.startswith(f"repos/{train.CONFIG.repo}/"), f"gh api on another repo: {args}"
             owner, name = self.field(args, "owner"), self.field(args, "name")
@@ -459,6 +519,8 @@ class FakeGitHub:
                 self.attempt += 1
                 return ""
             case ("run", "cancel", run_id, *_):
+                if self.dispatched[int(run_id)]["status"] == "completed":
+                    return subprocess.CompletedProcess(("gh",), 1, "", "Cannot cancel a workflow run that is completed")
                 self.dispatched[int(run_id)]["status"] = "completed"
                 return ""
             case ("workflow", "run", workflow_file, *rest):

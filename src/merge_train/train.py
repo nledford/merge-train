@@ -168,7 +168,7 @@ def run(*args: str, cwd: Path | None = None, check: bool = True) -> str:
             text=True,
             stdin=subprocess.DEVNULL,
             env=gh_env(),  # harmless to anything but gh, which needs it
-            check=False,
+            check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
             timeout=gh_limit(args),
         )
     except subprocess.TimeoutExpired:
@@ -185,10 +185,10 @@ def gh_json(*args: str) -> dict | list | None:
         done = subprocess.run(
             ("gh", *args),
             capture_output=True,
-            text=True,
+            text=True,  # pragma: no mutate (json.loads reads bytes as well as text)
             stdin=subprocess.DEVNULL,
             env=gh_env(),
-            check=False,
+            check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
             timeout=GH_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
