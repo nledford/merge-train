@@ -152,6 +152,13 @@ def gh_limit(args: tuple[str, ...]) -> float | None:
     return GH_TIMEOUT_S if args and args[0] == "gh" else None
 
 
+def gh_env() -> dict[str, str]:
+    """The environment for a gh call: no pager, and GH_REPO naming the
+    configured repository, since gh otherwise takes the repository from the
+    working directory's remote, which may be another project's."""
+    return {**os.environ, "GH_PAGER": "cat", "GH_REPO": CONFIG.repo}
+
+
 def run(*args: str, cwd: Path | None = None, check: bool = True) -> str:
     try:
         done = subprocess.run(
@@ -160,6 +167,7 @@ def run(*args: str, cwd: Path | None = None, check: bool = True) -> str:
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
+            env=gh_env() if args and args[0] == "gh" else None,
             check=False,
             timeout=gh_limit(args),
         )
@@ -179,7 +187,7 @@ def gh_json(*args: str) -> dict | list | None:
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
-            env={**os.environ, "GH_PAGER": "cat"},
+            env=gh_env(),
             check=False,
             timeout=GH_TIMEOUT_S,
         )
@@ -233,6 +241,7 @@ def required_checks_passed(pr: int) -> bool:
     try:
         done = subprocess.run(
             ("gh", "pr", "checks", str(pr), "--required"),
+            env=gh_env(),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -287,7 +296,7 @@ class Listener:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env={**os.environ, "GH_PAGER": "cat"},
+                env=gh_env(),
             )
         except OSError:
             return self
@@ -1083,6 +1092,7 @@ def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> float:
     try:
         done = subprocess.run(
             ("gh", "run", "rerun", str(run_id), "--failed", "--repo", "/".join(REPO)),
+            env=gh_env(),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -1241,6 +1251,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     try:
         auto = subprocess.run(
             ("gh", "pr", "merge", str(pr), "--auto", "--squash"),
+            env=gh_env(),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,

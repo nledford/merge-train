@@ -82,7 +82,7 @@ def test_a_free_slot_checks_the_title_pushes_then_opens_a_draft(faked: Faked) ->
         ("just", "check-pr-title", "feat: open it"),
         ("git", "-C", str(faked.wt), "push", "-u", "origin", "HEAD"),
         (
-            "gh", "pr", "create", "--draft", "--title", "feat: open it", "--body-file", str(faked.body.resolve()),
+            "gh", "pr", "create", "--repo", "nledford/Ladderback", "--draft", "--title", "feat: open it", "--body-file", str(faked.body.resolve()),
             "--milestone", "0.9.0", "--label", "behaviour", "--label", "security",
         ),
     ]  # fmt: skip

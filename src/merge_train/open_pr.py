@@ -125,7 +125,18 @@ def main(argv: list[str]) -> int:
         say(f"push failed or bypassed a rule; no PR opened: {output[-300:]}")
         return 1
 
-    create = ["gh", "pr", "create", "--draft", "--title", title, "--body-file", str(body_file.resolve())]
+    create = [
+        "gh",
+        "pr",
+        "create",
+        "--repo",
+        CONFIG.repo,
+        "--draft",
+        "--title",
+        title,
+        "--body-file",
+        str(body_file.resolve()),
+    ]
     if args.base:
         create += ["--base", args.base]
     if args.milestone:
