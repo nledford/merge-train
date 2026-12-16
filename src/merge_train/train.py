@@ -1,0 +1,2402 @@
+"""Land Ladderback PRs one at a time (memories 276, 320, 327).
+
+usage: train.py [--coderabbit] [--fixes-main] WORKTREE [WORKTREE ...]      e.g. train.py q-2063t q-2052
+       train.py --batch [--dry-run] PR [PR [PR]]                           e.g. train.py --batch 2401 2402
+       train.py --test                                                     its decision tests
+
+For each worktree: find its open PR from the branch, rebase onto origin/main,
+run `just quick-ci` under the heavy-check lock, push with a lease on GitHub's
+head, mark ready, turn on auto-merge, wait for the merge, then check main
+holds the tested tree. With `--coderabbit` it first asks CodeRabbit to review
+the tested head and waits for its verdict (one free PR review an hour, so
+asked only when wanted; decision 190's local review comes before the PR).
+With `--fixes-main` the first PR skips the wait for green CI on main, since
+it is the fix for main's red; the PRs after it wait on main as usual.
+
+Every progress line starts "train: " (the agent's notify filter); a line
+starting "train: STOP" means it stopped and the rest of the list didn't run.
+Exit 0 when every PR merged, 1 on a stop, 2 on bad arguments.
+
+Guards, each from an incident on 2026-12-06:
+- The PR number comes from the branch, never typed (#2073 passed as 2070).
+- Ready only once GitHub's head is the tested head (#2058 stalled on a
+  pre-rebase head; #2066 merged unrebased after a refused push).
+- Each wait has a deadline; a closed PR or a moved head stops it, and a gh
+  network error is retried rather than read as "not merged".
+- quick-ci failing to compile an item is first treated as mbx's stale
+  artifact: one clean rebuild, said aloud (2x on #2066).
+- After the merge, main's tree must equal the tested tree.
+- A CodeRabbit review with findings on the tested head stops the train, asked
+  or not; with `--coderabbit`, auto-merge goes on only after its clean verdict
+  (#2077's four findings came after auto-merge was already on).
+- Heavy checks take `heavy.lock` (shared with verify.py), so two never run at
+  once and slow each other into timeouts.
+
+Required checks only (CI audit option A, 2026-12-16): main's CI and the PR's
+checks gate on the ruleset's required checks (read once per run from the
+rules API, §13.8's list as fallback) and the jobs they need. A required job
+GitHub never started is rerun once; an optional one is ignored. A failed
+optional job on main is said and appended to
+state/main-optional-failures.log, once per job name per day, to be filed.
+
+Batches (`--batch`, 2026-12-16; GitHub's merge-queue idea, which needs an
+organization's repository): up to three PRs, each green on its own head,
+not a draft, not parked, not stacked, with no unread review (and red-first
+passed when labeled behaviour), are squashed onto main's tip in the given
+order in the train's worktree (.worktrees/train-batch), pairs that conflict
+(`git merge-tree`) leaving the batch to land singly. The combined tree runs
+quick-ci, is pushed to train/<yyyymmdd-hhmm>, and CI is dispatched on it,
+gated on the required checks a dispatch run reports. Green, with every head
+and main unchanged, each PR merges through the REST merge pinned to its
+tested head, re-read just before, and main's tree is checked after every
+merge; a moved main rebuilds and retests (never merges an untested tree), a
+run with no verdict in 3 h or a required job GitHub never started is
+abandoned and rebuilt. Red: one member is retested alone, and lands if it
+passes. Preflight refuses batching if the ruleset turns strict, allows a
+method beside squash, or changes the required checks. A PR left out whose
+head already contains main's tip and passed merges directly. One JSON
+receipt per batch in state/receipts/ (see `Receipt`). `--dry-run` builds and
+runs the local gate, prints each decision, and pushes, dispatches and merges
+nothing.
+
+Open-PR slots (option C, 2026-12-10): at most four open PRs count, every one
+but those labeled `parked`, and at most one parked group (one PR or one
+stack) is open. A parked PR the train takes must fit a free slot; it then
+loses its label before anything rebases or pushes it. On each poll the train
+also says every review and failed required check on any open PR, parked ones
+too, that it hasn't said before (state/seen-reviews.json).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import enum
+import fcntl
+import json
+import os
+import re
+import selectors
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Self
+
+ROOT = Path(os.environ.get("TRAIN_ROOT", "/Users/nledford/Projects/rust/ladderback"))
+SCRATCH = Path(os.environ.get("TRAIN_STATE_DIR", ROOT / ".worktrees" / "scratch"))
+REPO = ("nledford", "Ladderback")
+MERGE_DEADLINE_S = 2 * 3600
+REVIEW_DEADLINE_S = 45 * 60
+REVIEW_POLL_S = 90
+# A rate-limited ask is repeated after the wait CodeRabbit names, this many times.
+RATE_LIMIT_RETRIES = 2
+HEAVY_LOCK = SCRATCH / "heavy.lock"
+GH_TIMEOUT_S: float = 120
+TRAIN_LOG = SCRATCH / "state" / "train.log"
+CODERABBIT = "coderabbitai"
+# CodeRabbit's summary comment names the commit it last assessed, and says when
+# that review left nothing actionable (#2072's summary, 2026-12-06).
+ASSESSED = re.compile(r'<!-- change_assessment_commit:"([0-9a-f]{40})" -->')
+NO_FINDINGS = "No actionable comments were generated in the recent review."
+RATE_LIMITED = "Review rate limited"
+RATE_WAIT = re.compile(r"available in (\d+) minutes?")
+POLL_S = 90  # when the event listener isn't running
+FALLBACK_POLL_S = 600  # with it: a safety net for events missed while it reconnects
+# CodeRabbit's review body on a PR with findings; a clean review has no such heading.
+ACTIONABLE = "## Actionable comments"
+EVENTS = ",".join(
+    f"com.github.pull_request.{e}.v1"
+    for e in ("state.changed", "head.changed", "check_suite.status.changed", "review.submitted")
+)
+BUSY = re.compile(r"just (quick-ci|test-ui|test-e2e|test-acceptance|mutants|lint|red-first|screenshot)|cargo mutants")
+
+
+class Stop(Exception):
+    """The train stops here; the message says why."""
+
+
+class NoAnswer(Stop):
+    """A gh call gave no answer within `GH_TIMEOUT_S`; GitHub may still have
+    acted on it."""
+
+
+def say(text: str) -> None:
+    """Progress, to stdout and to `TRAIN_LOG`: on 2026-12-10 a train printed
+    nothing for 40 min after #2124 merged, and stdout alone couldn't show where
+    it stood."""
+    line = f"train: {text} ({datetime.now():%H:%M})"
+    TRAIN_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with TRAIN_LOG.open("a") as log:
+        log.write(f"{datetime.now():%Y-%m-%d} {line}\n")
+    print(line, flush=True)
+
+
+def gh_limit(args: tuple[str, ...]) -> float | None:
+    """`GH_TIMEOUT_S` for a gh call, no limit for anything else (a push, a
+    rebase, a fetch of a large branch)."""
+    return GH_TIMEOUT_S if args and args[0] == "gh" else None
+
+
+def run(*args: str, cwd: Path | None = None, check: bool = True) -> str:
+    try:
+        done = subprocess.run(
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=gh_limit(args),
+        )
+    except subprocess.TimeoutExpired:
+        raise NoAnswer(f"`{' '.join(args[:3])}` gave no answer in {GH_TIMEOUT_S:g} s") from None
+    if check and done.returncode != 0:
+        raise Stop(f"`{' '.join(args[:3])}` failed: {(done.stderr or done.stdout).strip()[-300:]}")
+    return done.stdout.strip()
+
+
+def gh_json(*args: str) -> dict | list | None:
+    """A gh JSON answer, or None on a network or API error or no answer in
+    time (retried by the caller)."""
+    try:
+        done = subprocess.run(
+            ("gh", *args),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "GH_PAGER": "cat"},
+            check=False,
+            timeout=GH_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if done.returncode != 0:
+        return None
+    try:
+        return json.loads(done.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+PR_STATE = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state headRefOid mergeCommit { oid }
+      reviews(last: 20) { nodes { author { login } state body commit { oid } } }
+      comments(last: 30) { nodes { author { login } body createdAt } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+        ... on CheckRun { name conclusion }
+        ... on StatusContext { context state }
+      } } } } } }
+    }
+  }
+}"""
+
+
+def pr_state(pr: int) -> dict | None:
+    """State, head, merge commit and every check of the PR, in one GraphQL call."""
+    answer = gh_json(
+        "api",
+        "graphql",
+        "-f",
+        f"query={PR_STATE}",
+        "-F",
+        f"owner={REPO[0]}",
+        "-F",
+        f"name={REPO[1]}",
+        "-F",
+        f"number={pr}",
+    )
+    root = answer if isinstance(answer, dict) else {}
+    return ((root.get("data") or {}).get("repository") or {}).get("pullRequest")
+
+
+def required_checks_passed(pr: int) -> bool:
+    """`gh pr checks --required` exits 0 only when every required check passed;
+    no answer in time counts as not yet."""
+    try:
+        done = subprocess.run(
+            ("gh", "pr", "checks", str(pr), "--required"),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=GH_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return done.returncode == 0
+
+
+def merge_async(pr: int, head: str, title: str) -> None:
+    """Merge a PR GitHub counts in a stack (no auto-merge, no plain merge; memory
+    441), pinned to the tested head; the wait loop then sees it merged."""
+    if not title:
+        title = run("gh", "pr", "view", str(pr), "--json", "title", "--jq", ".title")
+    run(
+        "gh",
+        "api",
+        "-X",
+        "PUT",
+        f"repos/{REPO[0]}/{REPO[1]}/pulls/{pr}/merge-async",
+        "-f",
+        f"sha={head}",
+        "-f",
+        "merge_method=squash",
+        "-f",
+        "merge_action=direct_merge",
+        "-F",
+        "bypass_rules=false",
+        "-f",
+        f"commit_title={title} (#{pr})",
+    )
+    say(f"#{pr} checks passed; merge asked at {head[:9]}")
+
+
+class Listener:
+    """`gh event listen --follow` on one PR: `wait` returns early when the PR's state,
+    head or a check suite changes, and on the stream's attach message (the moment to
+    re-read, since earlier events aren't replayed). If gh can't listen, `alive` is
+    False and the caller polls."""
+
+    def __init__(self, pr: int) -> None:
+        self.url = f"https://github.com/{REPO[0]}/{REPO[1]}/pull/{pr}"
+        self.proc: subprocess.Popen | None = None
+        self.sel = selectors.DefaultSelector()
+
+    def __enter__(self) -> Self:
+        try:
+            self.proc = subprocess.Popen(
+                ("gh", "event", "listen", "--resource", self.url, "--event", EVENTS, "--follow"),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env={**os.environ, "GH_PAGER": "cat"},
+            )
+        except OSError:
+            return self
+        for stream in (self.proc.stdout, self.proc.stderr):
+            if stream is not None:
+                os.set_blocking(stream.fileno(), False)
+                self.sel.register(stream, selectors.EVENT_READ)
+        return self
+
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def wait(self, timeout: float) -> None:
+        if not self.alive:
+            time.sleep(timeout)
+            return
+        ready = self.sel.select(timeout)
+        for key, _ in ready:
+            try:
+                data = os.read(key.fd, 65536)  # drain; b"" means the stream closed
+            except BlockingIOError:
+                continue
+            if data == b"":
+                self.sel.unregister(key.fileobj)
+
+    def __exit__(self, *_: object) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.sel.close()
+
+
+@contextlib.contextmanager
+def heavy_lock(who: str, tell=None):
+    """Hold `heavy.lock` while a heavy check runs. A second holder waits,
+    saying who holds it; the lock goes with the process, so a killed run
+    never leaves it held."""
+    tell = tell or say
+    HEAVY_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with HEAVY_LOCK.open("a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            f.seek(0)
+            tell(f"waiting for the heavy-check lock: {f.read().strip() or 'held'}")
+            fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        f.truncate()
+        f.write(f"{who} (pid {os.getpid()}, since {datetime.now():%H:%M})")
+        f.flush()
+        try:
+            yield
+        finally:
+            f.seek(0)
+            f.truncate()
+            f.flush()
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+# CI's docs-only job, step for step (.github/workflows/ci.yml); `just docs-site`
+# is its three mdBook lines.
+DOCS_CHECKS = (
+    ("bash", "scripts/check-doc-paths.sh"),
+    ("just", "docs-site"),
+    ("node", "scripts/check-paragraph-length.ts"),
+    ("node", "scripts/check-american-spelling.ts"),
+    ("node", "scripts/decision-index.ts"),
+    ("node", "scripts/component-index.ts"),
+)
+MAIN_DEADLINE_S = 90 * 60
+BUNDLES = SCRATCH / "bundles"
+SLOT_LIMIT = 4
+PARKED = "parked"
+STACKED_ON = re.compile(r"stacked on #(\d+)", re.IGNORECASE)
+WATCH_STATE = SCRATCH / "state" / "seen-reviews.json"
+WATCH_EVERY_S = 60
+
+
+# --- decisions, kept pure so tests/ covers them -------------------------------
+
+
+class Wait(enum.Enum):
+    MERGED = "merged"
+    KEEP_WAITING = "keep waiting"
+    CLOSED = "closed without merging"
+    HEAD_MOVED = "head moved on GitHub"
+    CHECK_FAILED = "a check failed"
+    REVIEW_FINDINGS = "a review on the tested head has findings"
+
+
+# The ruleset's required checks as development.md §13.8 lists them: the
+# fallback when GitHub's rules API gives no answer.
+REQUIRED_FALLBACK = frozenset(
+    {
+        "Check (ubuntu-latest)",
+        "Check (macos-latest)",
+        "UI journeys (Chromium, axe-core, keyboard)",
+        "Release-build tests (no default features)",
+        "Mutation testing (changed code)",
+        "Red-first check",
+        "Pull request title",
+    }
+)
+# Conclusions that fail a PR. CANCELLED is left out: a rerun cancels the attempt it replaces.
+FAILED_RUN = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+FAILED_STATUS = {"FAILURE", "ERROR"}
+
+
+def failed_contexts(pr: dict) -> list[dict]:
+    """The failed check runs and commit statuses on the PR's head commit, from the GraphQL answer."""
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    rollup = ((commits[0] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
+    return [
+        node
+        for node in (rollup.get("contexts") or {}).get("nodes") or []
+        if node.get("conclusion") in FAILED_RUN or node.get("state") in FAILED_STATUS
+    ]
+
+
+def check_name(node: dict) -> str:
+    """A check run's name or a commit status's context."""
+    return node.get("name") or node.get("context") or "?"
+
+
+def failed_checks(pr: dict, required: frozenset[str] | None = None) -> list[str]:
+    """Names of the failed checks on the PR's head commit, from the GraphQL
+    answer; only the required ones when `required` is given."""
+    names = [check_name(node) for node in failed_contexts(pr)]
+    return names if required is None else [name for name in names if name in required]
+
+
+def cancelled_required(pr: dict, required: frozenset[str]) -> bool:
+    """Whether a required check run on the PR's head ended canceled: maybe a
+    job GitHub never started, which the run's jobs tell."""
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    rollup = ((commits[0] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
+    return any(
+        node.get("conclusion") == "CANCELLED" and check_name(node) in required
+        for node in (rollup.get("contexts") or {}).get("nodes") or []
+    )
+
+
+def review_findings(pr: dict, tested: str) -> list[str]:
+    """Who left findings on the tested head: a review requesting changes, or a
+    CodeRabbit review with an "Actionable comments" section."""
+    found = []
+    for review in (pr.get("reviews") or {}).get("nodes") or []:
+        if ((review.get("commit") or {}).get("oid")) != tested:
+            continue
+        who = (review.get("author") or {}).get("login", "?")
+        if review.get("state") == "CHANGES_REQUESTED" or ACTIONABLE in (review.get("body") or ""):
+            found.append(who)
+    return found
+
+
+def judge_wait(pr: dict, tested: str, required: frozenset[str] | None = None) -> Wait:
+    """The merge wait's verdict. Given the required check names, only a
+    failed required check stops it (an optional one, Firefox or cargo-deny,
+    can't hold the merge back); without them, any failed check does."""
+    state = pr.get("state")
+    if state == "MERGED":
+        return Wait.MERGED
+    if state == "CLOSED":
+        return Wait.CLOSED
+    if pr.get("headRefOid") != tested:
+        return Wait.HEAD_MOVED
+    if failed_checks(pr, required):
+        return Wait.CHECK_FAILED
+    if review_findings(pr, tested):
+        return Wait.REVIEW_FINDINGS
+    return Wait.KEEP_WAITING
+
+
+class Review(enum.Enum):
+    PENDING = "pending"
+    CLEAN = "clean"
+    FINDINGS = "findings"
+
+
+def coderabbit_verdict(pr: dict, tested: str) -> Review:
+    """CodeRabbit's verdict on the tested head: findings from a review on it,
+    clean when its summary assessed that commit and found nothing actionable,
+    else still pending."""
+    if review_findings(pr, tested):
+        return Review.FINDINGS
+    for comment in (pr.get("comments") or {}).get("nodes") or []:
+        if not ((comment.get("author") or {}).get("login") or "").startswith(CODERABBIT):
+            continue
+        body = comment.get("body") or ""
+        assessed = ASSESSED.search(body)
+        if assessed and assessed.group(1) == tested and NO_FINDINGS in body:
+            return Review.CLEAN
+    return Review.PENDING
+
+
+def rate_limited_for(pr: dict, asked: str) -> int | None:
+    """Minutes CodeRabbit said to wait when it refused the ask made at
+    `asked` (an ISO time, UTC) for its rate limit; an hour when it named
+    none. None when it didn't refuse."""
+    for comment in (pr.get("comments") or {}).get("nodes") or []:
+        if not ((comment.get("author") or {}).get("login") or "").startswith(CODERABBIT):
+            continue
+        body = comment.get("body") or ""
+        if (comment.get("createdAt") or "") >= asked and RATE_LIMITED in body:
+            wait = RATE_WAIT.search(body)
+            return int(wait.group(1)) if wait else 60
+    return None
+
+
+def lanes(out: str) -> dict[str, str]:
+    """`scripts/changed-paths.sh`'s `key=value` lines, as CI reads them."""
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+class MainCI(enum.Enum):
+    PENDING = "pending"
+    GREEN = "green"
+    RED = "red"
+    SUPERSEDED = "canceled by a later run"
+
+
+def push_runs(runs: list[dict]) -> list[dict]:
+    """The runs a push to main started. A scheduled run on the same commit (the
+    weekly full mutation run, nine hours of shards) says nothing about whether
+    the next PR can build on it."""
+    return [r for r in runs if r.get("event") != "schedule"]
+
+
+def judge_main(runs: list[dict]) -> MainCI:
+    """CI's verdict on one main commit; the newest attempt a push started
+    counts. No such run yet is pending."""
+    runs = push_runs(runs)
+    if not runs:
+        return MainCI.PENDING
+    newest = max(runs, key=lambda r: r.get("databaseId") or 0)
+    if newest.get("status") != "completed":
+        return MainCI.PENDING
+    conclusion = (newest.get("conclusion") or "").upper()
+    if conclusion == "SUCCESS":
+        return MainCI.GREEN
+    if conclusion == "CANCELLED":
+        return MainCI.SUPERSEDED
+    return MainCI.RED
+
+
+DAILY_MUTANTS = "Mutation testing (daily"
+# The required checks ci.yml's own jobs report, each with the start of the
+# names of the jobs it needs (`needs:` in ci.yml). A job that `needs` others
+# is listed only once they finish, so an aggregate with its shards still
+# running isn't in the jobs list yet; its feeders gate in its place. The names
+# are pinned by the ruleset (§13.8), so they don't drift. The other required
+# checks (red-first, the title) are other workflows' and never in a CI run.
+CI_FEEDERS: dict[str, tuple[str, ...]] = {
+    "Check (ubuntu-latest)": ("Changed paths",),
+    "Check (macos-latest)": ("Changed paths",),
+    "Release-build tests (no default features)": ("Changed paths",),
+    "UI journeys (Chromium, axe-core, keyboard)": ("Changed paths", "UI build", "UI journeys (Chromium "),
+    "Mutation testing (changed code)": ("Changed paths", "Mutation testing (shard "),
+}
+# The start of the annotation GitHub puts on a job it canceled unstarted
+# (scripts/rerun-never-started.ts's NOT_ACQUIRED).
+NOT_ACQUIRED = "The job was not acquired by Runner"
+# A job still queued this long has no runner coming (started macOS jobs
+# queued 23 min at p99 in the 2026-12 audit; GitHub drops one at 15 to 32).
+QUEUED_LIMIT_S = 25 * 60
+FAILED_JOB = {"failure", "timed_out", "startup_failure"}
+PASSED_JOB = {"success", "skipped", "neutral"}
+OPTIONAL_FAILURES = SCRATCH / "state" / "main-optional-failures.log"
+
+
+def parse_required(rules: object) -> frozenset[str]:
+    """The required check names in `GET /repos/{o}/{r}/rules/branches/main`'s
+    answer; empty when it holds none or isn't a list of rules."""
+    names: set[str] = set()
+    for rule in rules if isinstance(rules, list) else []:
+        if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+            for check in (rule.get("parameters") or {}).get("required_status_checks") or []:
+                if check.get("context"):
+                    names.add(check["context"])
+    return frozenset(names)
+
+
+def gates(name: str, required: frozenset[str]) -> bool:
+    """Whether a CI job's result decides a required check: it is one, or a
+    required aggregate needs it."""
+    if name in required:
+        return True
+    return any(
+        name.startswith(prefix) for check, prefixes in CI_FEEDERS.items() if check in required for prefix in prefixes
+    )
+
+
+def never_started(job: dict, not_acquired: set[int], now: float) -> bool:
+    """A job GitHub never gave a runner: canceled with no runner and no step
+    under GitHub's not-acquired annotation (`not_acquired` holds those job
+    ids), or still queued, runnerless, `QUEUED_LIMIT_S` after it was made."""
+    if (job.get("conclusion") or "").lower() == "cancelled":
+        return job.get("id") in not_acquired and not job.get("runner_name") and not job.get("steps")
+    if job.get("status") == "queued" and not job.get("runner_name"):
+        try:
+            made = datetime.fromisoformat(job.get("created_at") or "").timestamp()
+        except ValueError:
+            return False
+        return now - made >= QUEUED_LIMIT_S
+    return False
+
+
+def dropped_candidates(jobs: list[dict], required: frozenset[str]) -> list[int]:
+    """Ids of the gating jobs canceled with no runner and no step, whose
+    annotations say whether GitHub never started them."""
+    return [
+        j["id"]
+        for j in jobs
+        if "id" in j
+        and gates(j.get("name") or "", required)
+        and (j.get("conclusion") or "").lower() == "cancelled"
+        and not j.get("runner_name")
+        and not j.get("steps")
+    ]
+
+
+@dataclass(frozen=True)
+class JobsVerdict:
+    """A CI run's verdict from its jobs, for gating: `ci` over the required
+    checks alone; `dropped` names the gating jobs GitHub never started (each
+    needs a rerun, so the verdict waits); `optional_failures` the failed jobs
+    no required check needs, which never stop the train; `attempt` the run
+    attempt the jobs belong to."""
+
+    ci: MainCI
+    dropped: tuple[str, ...] = ()
+    optional_failures: tuple[str, ...] = ()
+    attempt: int = 0
+
+
+def judge_jobs(
+    jobs: list[dict],
+    required: frozenset[str] = REQUIRED_FALLBACK,
+    not_acquired: frozenset[int] | set[int] = frozenset(),
+    now: float = 0.0,
+    run_done: bool = False,
+) -> JobsVerdict:
+    """A CI run's verdict from its jobs (the REST jobs API's fields): only the
+    required checks and the jobs they need count. A required aggregate whose
+    shard GitHub dropped fails for that alone, so it counts as dropped too,
+    not red (rerun-never-started.ts's excuse). A required check ci.yml reports
+    that isn't listed yet waits, unless the run is done and it never will be."""
+    gating = [j for j in jobs if gates(j.get("name") or "", required)]
+    dropped = [j.get("name") or "?" for j in gating if never_started(j, set(not_acquired), now)]
+    optional_failures = tuple(
+        j.get("name") or "?"
+        for j in jobs
+        if not gates(j.get("name") or "", required)
+        and not (j.get("name") or "").startswith(DAILY_MUTANTS)
+        and (j.get("conclusion") or "").lower() in FAILED_JOB
+    )
+
+    def excused(job: dict) -> bool:
+        prefixes = CI_FEEDERS.get(job.get("name") or "", ())
+        return any(name.startswith(prefix) for name in dropped for prefix in prefixes[1:])
+
+    attempt = max((j.get("run_attempt") or 0 for j in jobs), default=0)
+    failing = [j for j in gating if (j.get("conclusion") or "").lower() in FAILED_JOB]
+    if any(not excused(j) for j in failing):
+        return JobsVerdict(MainCI.RED, tuple(dropped), optional_failures, attempt)
+    dropped_all = tuple(dict.fromkeys([*dropped, *(j.get("name") or "?" for j in failing)]))
+    if dropped_all:
+        return JobsVerdict(MainCI.PENDING, dropped_all, optional_failures, attempt)
+    listed = {j.get("name") for j in jobs}
+    missing = [name for name in CI_FEEDERS if name in required and name not in listed]
+    if not gating or (missing and not run_done):
+        return JobsVerdict(MainCI.PENDING, (), optional_failures, attempt)
+    if all(j.get("status") == "completed" and (j.get("conclusion") or "").lower() in PASSED_JOB for j in gating):
+        return JobsVerdict(MainCI.GREEN, (), optional_failures, attempt)
+    return JobsVerdict(MainCI.PENDING, (), optional_failures, attempt)
+
+
+class Rerun(enum.Enum):
+    WAIT = "wait for the run to end"
+    RERUN = "rerun the failed jobs"
+    SEEN = "the rerun hasn't shown yet"
+    STOP = "dropped again after the train's rerun"
+
+
+def rerun_step(run_done: bool, attempt: int, reran_attempt: int | None) -> Rerun:
+    """What to do about a required job GitHub never started, in a run at
+    `attempt`: GitHub reruns only a finished run; the train reruns each run
+    once (`reran_attempt` is the attempt it reran, None if none), and a drop
+    in a later attempt stops it rather than wait out the deadline."""
+    if reran_attempt is not None:
+        return Rerun.STOP if attempt > reran_attempt and run_done else Rerun.SEEN
+    return Rerun.RERUN if run_done else Rerun.WAIT
+
+
+def record_optional_failures(log: Path, day: str, sha: str, names: tuple[str, ...]) -> list[str]:
+    """Append each failed optional job to `log` for the human to file, at most
+    once per job name per day (`day` is YYYY-MM-DD); the names appended."""
+    seen: set[tuple[str, str]] = set()
+    if log.exists():
+        for line in log.read_text().splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                seen.add((parts[0], parts[1]))
+    fresh = [name for name in dict.fromkeys(names) if (day, name) not in seen]
+    if fresh:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as f:
+            for name in fresh:
+                f.write(f"{day}\t{name}\t{sha}\n")
+    return fresh
+
+
+def safe_name(branch: str) -> str:
+    """A bundle's file name for a branch: `feat/x-y` → `feat_x-y`."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", branch)
+
+
+def summary(log: str) -> str:
+    lines = [line.strip() for line in log.splitlines() if "tests run" in line or "scenarios (" in line]
+    return " | ".join(lines[-2:]) or "no summary line"
+
+
+def nodes(connection: dict | None) -> list[dict]:
+    """A GraphQL connection's nodes; none when it is null."""
+    return (connection or {}).get("nodes") or []
+
+
+def label_names(pr: dict) -> set[str]:
+    """The label names of a PR as `gh pr list/view --json labels` gives them."""
+    return {label.get("name", "") for label in pr.get("labels") or []}
+
+
+@dataclass(frozen=True)
+class Slots:
+    """The open PRs against the limit: the counted ones, the parked ones, the
+    parked groups (PR numbers, each group sorted) and the slots left."""
+
+    counted: tuple[dict, ...]
+    parked: tuple[dict, ...]
+    groups: tuple[tuple[int, ...], ...]
+    free: int
+
+    @property
+    def too_many_parked(self) -> bool:
+        return len(self.groups) > 1
+
+
+def pr_slots(prs: list[dict]) -> Slots:
+    """Every open PR counts but a parked one; drafts count too."""
+    counted = tuple(pr for pr in prs if PARKED not in label_names(pr))
+    parked = tuple(pr for pr in prs if PARKED in label_names(pr))
+    return Slots(counted, parked, parked_groups(parked), max(0, SLOT_LIMIT - len(counted)))
+
+
+def parked_groups(parked: tuple[dict, ...]) -> tuple[tuple[int, ...], ...]:
+    """Parked PRs that stack form one group: one's base is another's branch, or
+    its description's first line says "stacked on #N" (development.md §13.8;
+    `just check-pr-title` refuses it in a title) with N another's number or the
+    same N as another's."""
+    root = {pr["number"]: pr["number"] for pr in parked}
+
+    def find(n: int) -> int:
+        while root[n] != n:
+            n = root[n]
+        return n
+
+    def join(a: int, b: int) -> None:
+        root[find(a)] = find(b)
+
+    by_branch = {pr.get("headRefName"): pr["number"] for pr in parked}
+    first_on: dict[int, int] = {}
+    for pr in parked:
+        n = pr["number"]
+        below = by_branch.get(pr.get("baseRefName"))
+        if below is not None:
+            join(n, below)
+        stacked = STACKED_ON.search(((pr.get("body") or "").splitlines() or [""])[0])
+        if stacked:
+            on = int(stacked.group(1))
+            if on in root:
+                join(n, on)
+            join(n, first_on.setdefault(on, n))
+    groups: dict[int, list[int]] = {}
+    for n in root:
+        groups.setdefault(find(n), []).append(n)
+    return tuple(sorted(tuple(sorted(group)) for group in groups.values()))
+
+
+def named(prs: tuple[dict, ...]) -> str:
+    return "; ".join(f"#{pr['number']} {pr.get('title', '')}" for pr in prs) or "none"
+
+
+def refusal(prs: list[dict], pr: dict) -> str | None:
+    """Why `pr`, opened beside the open PRs (replacing its own entry, if any),
+    breaks the limit: a counted PR needs a free slot, a parked one must join
+    the parked group or be the first. None when it fits."""
+    others = [p for p in prs if p.get("number") != pr.get("number")]
+    before, after = pr_slots(others), pr_slots([*others, pr])
+    if PARKED in label_names(pr):
+        if len(after.groups) > max(1, len(before.groups)):
+            groups = ", ".join(" ".join(f"#{n}" for n in group) for group in before.groups)
+            return f"a parked group is already open: {groups}"
+        return None
+    if len(after.counted) > SLOT_LIMIT:
+        return f"slots full ({len(before.counted)} of {SLOT_LIMIT}): {named(before.counted)}"
+    return None
+
+
+def unread(repo: dict, seen: set[str]) -> tuple[list[str], set[str]]:
+    """Lines for the reviews and failed required checks on the open PRs that
+    `seen` doesn't hold yet, and the ids of all of them (the next `seen`)."""
+    required = required_checks(repo)
+    lines: list[str] = []
+    present: set[str] = set()
+    for pr in nodes(repo.get("pullRequests")):
+        number = pr.get("number")
+        for review in nodes(pr.get("reviews")):
+            if review.get("state") == "PENDING":  # a draft review only its author sees
+                continue
+            present.add(review.get("id", ""))
+            if review.get("id") not in seen:
+                who = (review.get("author") or {}).get("login", "?")
+                lines.append(f"unread review on #{number} by {who} ({review.get('state')})")
+        for check in failed_contexts(pr):
+            name = check_name(check)
+            if name not in required:
+                continue
+            present.add(check.get("id", ""))
+            if check.get("id") not in seen:
+                lines.append(f"#{number} check failed: {name}")
+    return lines, present
+
+
+def required_checks(repo: dict) -> set[str]:
+    """The check names the repository's active rulesets require."""
+    names: set[str] = set()
+    for ruleset in nodes(repo.get("rulesets")):
+        if ruleset.get("enforcement") != "ACTIVE":
+            continue
+        for rule in nodes(ruleset.get("rules")):
+            for check in (rule.get("parameters") or {}).get("requiredStatusChecks") or []:
+                names.add(check.get("context", ""))
+    return names
+
+
+# --- the train ----------------------------------------------------------------
+
+
+OPEN_PRS_FIELDS = "number,title,body,isDraft,baseRefName,headRefName,labels"
+
+
+def open_prs() -> list[dict] | None:
+    """Every open PR with what the slot count needs; None on a gh error."""
+    answer = gh_json(
+        "pr", "list", "--repo", "/".join(REPO), "--state", "open", "--limit", "200", "--json", OPEN_PRS_FIELDS
+    )
+    return answer if isinstance(answer, list) else None
+
+
+def unpark(pr: int) -> None:
+    """Take a parked PR into the train: counted, it must fit a free slot; then
+    it loses the label, before anything rebases or pushes it. Checked before
+    the label goes, so a refusal leaves the PR parked and the count in bounds."""
+    prs = open_prs()
+    if prs is None:
+        raise Stop(f"#{pr}: couldn't list the open PRs to count slots")
+    mine = next((p for p in prs if p.get("number") == pr), None)
+    if mine is None:
+        raise Stop(f"#{pr}: not among the open PRs")
+    counted = {**mine, "labels": [label for label in mine.get("labels") or [] if label.get("name") != PARKED]}
+    reason = refusal(prs, counted)
+    if reason:
+        raise Stop(f"{reason}; #{pr} stays parked")
+    run("gh", "pr", "edit", str(pr), "--repo", "/".join(REPO), "--remove-label", PARKED)
+    say(f"#{pr} unparked")
+
+
+WATCH_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    rulesets(first: 20) { nodes { enforcement rules(first: 50) { nodes { type parameters {
+      ... on RequiredStatusChecksParameters { requiredStatusChecks { context } }
+    } } } } }
+    pullRequests(states: OPEN, first: 100) { nodes {
+      number
+      reviews(last: 50) { nodes { id author { login } state } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+        ... on CheckRun { id name conclusion }
+        ... on StatusContext { id context state }
+      } } } } } }
+    } }
+  }
+}"""
+watched_at = float("-inf")
+
+
+def watch() -> None:
+    """Say each review and failed required check on any open PR, parked ones
+    too, not said before; at most once a minute, in one GraphQL call. What was
+    said is kept in WATCH_STATE; a gh error skips the round."""
+    global watched_at
+    if time.monotonic() - watched_at < WATCH_EVERY_S:
+        return
+    watched_at = time.monotonic()
+    answer = gh_json("api", "graphql", "-f", f"query={WATCH_QUERY}", "-F", f"owner={REPO[0]}", "-F", f"name={REPO[1]}")
+    repo = ((answer if isinstance(answer, dict) else {}).get("data") or {}).get("repository")
+    if repo is None:
+        return
+    try:
+        seen = set(json.loads(WATCH_STATE.read_text()).get("seen") or [])
+    except FileNotFoundError:
+        seen = set()
+    lines, present = unread(repo, seen)
+    WATCH_STATE.parent.mkdir(parents=True, exist_ok=True)
+    fresh = WATCH_STATE.with_suffix(".tmp")
+    fresh.write_text(json.dumps({"seen": sorted(present)}, indent=1) + "\n")
+    fresh.replace(WATCH_STATE)
+    for line in lines:
+        say(line)
+
+
+def remote_head(wt: Path, branch: str) -> str:
+    out = run("git", "ls-remote", "origin", f"refs/heads/{branch}", cwd=wt)
+    return out.split("\t", 1)[0] if out else ""
+
+
+def wait_idle() -> None:
+    while subprocess.run(("pgrep", "-f", BUSY.pattern), capture_output=True, check=False).returncode == 0:
+        time.sleep(30)
+
+
+def tag(pr: int | str) -> str:
+    """`#N` for a PR, a batch's own label as it is."""
+    return f"#{pr}" if isinstance(pr, int) else pr
+
+
+def quick_ci(wt: Path, pr: int | str) -> None:
+    log_path = SCRATCH / f"train-{pr}-qci.log"
+    with heavy_lock(f"train.py quick-ci for {tag(pr)}"):
+        quick_ci_locked(wt, pr, log_path)
+
+
+def quick_ci_locked(wt: Path, pr: int | str, log_path: Path) -> None:
+    wait_idle()
+    with log_path.open("w") as log:
+        code = subprocess.run(
+            ("just", "quick-ci"),
+            cwd=wt,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
+        ).returncode
+    text = log_path.read_text(errors="replace")
+    if code == 0:
+        say(f"{tag(pr)} quick-ci: {summary(text)}")
+        return
+    failures = [line for line in text.splitlines() if re.search(r"error(\[|:)|FAIL \[|failed", line)][:8]
+    raise Stop(f"{tag(pr)} quick-ci failed (log {log_path}):\n  " + "\n  ".join(failures))
+
+
+def docs_checks(wt: Path, pr: int | str) -> None:
+    """What CI runs on a docs-only PR, in its order, instead of quick-ci."""
+    for check in DOCS_CHECKS:
+        done = subprocess.run(check, cwd=wt, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False)
+        if done.returncode:
+            raise Stop(f"{tag(pr)} {' '.join(check)} failed:\n  " + (done.stdout + done.stderr).strip()[-600:])
+    say(f"{tag(pr)} docs-only: {len(DOCS_CHECKS)} docs checks passed")
+
+
+_required: frozenset[str] | None = None
+
+
+def required_names() -> frozenset[str]:
+    """The required check names, read from GitHub once per run; §13.8's list
+    when the rules API gives none."""
+    global _required
+    if _required is None:
+        found = parse_required(gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/main"))
+        if not found:
+            say("the rules API gave no required checks; using development.md §13.8's list")
+        _required = found or REQUIRED_FALLBACK
+    return _required
+
+
+_rerun: dict[int, int] = {}  # run id → the attempt this train reran: once per run
+_said: set[tuple[str, str]] = set()  # (commit, line) already said
+
+
+def say_once(sha: str, text: str) -> None:
+    if (sha, text) not in _said:
+        _said.add((sha, text))
+        say(text)
+
+
+def run_jobs(run: dict) -> JobsVerdict | None:
+    """The verdict on a CI run from its newest attempt's jobs, with the
+    annotations of the gating jobs canceled unstarted read; None on a gh error."""
+    got = read_jobs(run, required_names())
+    return None if got is None else got[1]
+
+
+def read_jobs(run: dict, required: frozenset[str]) -> tuple[list[dict], JobsVerdict] | None:
+    """A CI run's newest attempt's jobs and their verdict over `required`;
+    None on a gh error or before GitHub lists any job."""
+    run_id = run.get("databaseId")
+    answer = gh_json("api", f"repos/{'/'.join(REPO)}/actions/runs/{run_id}/jobs?per_page=100")
+    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    if not jobs:
+        return None
+    not_acquired: set[int] = set()
+    for job_id in dropped_candidates(jobs, required):
+        notes = gh_json("api", f"repos/{'/'.join(REPO)}/check-runs/{job_id}/annotations")
+        if isinstance(notes, list) and any((n.get("message") or "").startswith(NOT_ACQUIRED) for n in notes):
+            not_acquired.add(job_id)
+    return jobs, judge_jobs(jobs, required, not_acquired, time.time(), run.get("status") == "completed")
+
+
+def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> None:
+    """A required job GitHub never started: rerun the run's failed jobs once
+    (`gh run rerun --failed`), when the run is done and no rerun is under way
+    (rerun-never-started.yml may have made one); a second drop stops the train."""
+    run_id = run.get("databaseId") or 0
+    names = ", ".join(verdict.dropped)
+    step = rerun_step(run.get("status") == "completed", verdict.attempt, _rerun.get(run_id))
+    if step is Rerun.WAIT:
+        say_once(sha, f"GitHub hasn't started {names} on {sha[:9]}; rerun once the run ends")
+        return
+    if step is Rerun.SEEN:
+        return
+    if step is Rerun.STOP:
+        raise Stop(f"GitHub again never started {names} on {sha[:9]} after the train's rerun; rerun it by hand")
+    _rerun[run_id] = verdict.attempt
+    try:
+        done = subprocess.run(
+            ("gh", "run", "rerun", str(run_id), "--failed", "--repo", "/".join(REPO)),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=GH_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        say(f"`gh run rerun {run_id}` gave no answer in {GH_TIMEOUT_S:g} s; reading the run again")
+        return
+    if done.returncode:
+        say(f"rerun of run {run_id} refused (maybe already rerun): {(done.stderr or done.stdout).strip()[-200:]}")
+    else:
+        say(f"GitHub never started {names} on {sha[:9]}; reran run {run_id}'s failed jobs")
+
+
+def note_optional(sha: str, verdict: JobsVerdict) -> None:
+    """Say each failed optional job once, and log it for the human to file."""
+    for name in verdict.optional_failures:
+        say_once(sha, f"optional job failed on main's {sha[:9]}: {name} (not gating)")
+    if verdict.optional_failures:
+        record_optional_failures(OPTIONAL_FAILURES, time.strftime("%Y-%m-%d"), sha, verdict.optional_failures)
+
+
+def await_main_green(base: str, pr: int) -> None:
+    """Wait for CI on the main commit this PR was tested on; a red main stops
+    the train before another PR builds on it (rule 276). Only the required
+    checks count: a failed optional job is said and logged, and a required job
+    GitHub never started is rerun once. Says once that it waits, and stops if
+    the PR leaves OPEN meanwhile (merged by hand)."""
+    deadline = time.monotonic() + MAIN_DEADLINE_S
+    said = False
+    while True:
+        runs = gh_json(
+            "run",
+            "list",
+            "--branch",
+            "main",
+            "--commit",
+            base,
+            "--workflow",
+            "CI",
+            "--json",
+            "status,conclusion,databaseId,event",
+        )
+        verdict = judge_main(runs) if isinstance(runs, list) else MainCI.PENDING
+        pushed = push_runs(runs) if isinstance(runs, list) else []
+        if verdict in {MainCI.PENDING, MainCI.RED} and pushed:
+            newest = max(pushed, key=lambda r: r.get("databaseId") or 0)
+            # The jobs decide when they can be read: only the required checks
+            # gate, so an optional job running or failed doesn't hold the train.
+            jobs = run_jobs(newest)
+            if jobs is not None:
+                note_optional(base, jobs)
+                verdict = jobs.ci
+                if jobs.dropped:
+                    rerun_dropped(newest, jobs, base)
+        if verdict is MainCI.GREEN:
+            return
+        if verdict is MainCI.RED:
+            raise Stop(f"main's CI failed on {base[:9]}, the base this PR was tested on; fix main first")
+        if verdict is MainCI.SUPERSEDED:
+            say(f"main's CI on {base[:9]} was canceled by a later run; going on")
+            return
+        if time.monotonic() > deadline:
+            raise Stop(f"main's CI on {base[:9]} hasn't finished after {MAIN_DEADLINE_S // 60} min")
+        if not said:
+            say(f"#{pr} waits for main's CI on {base[:9]}")
+            said = True
+        state = (pr_state(pr) or {}).get("state")
+        if state not in {None, "OPEN"}:
+            raise Stop(f"#{pr} is {state.lower()} while the train waited for main's CI; nothing left to do")
+        watch()
+        time.sleep(POLL_S)
+
+
+def pr_dropped(branch: str, tested: str) -> bool:
+    """A required check on the PR's head ended canceled or failed: if only
+    jobs GitHub never started explain it (an aggregate fails when its shard
+    was dropped), rerun the PR's CI run once, as on main, and say so (True)."""
+    runs = gh_json(
+        "run",
+        "list",
+        "--branch",
+        branch,
+        "--commit",
+        tested,
+        "--workflow",
+        "CI",
+        "--json",
+        "status,conclusion,databaseId",
+    )
+    if not isinstance(runs, list) or not runs:
+        return False
+    newest = max(runs, key=lambda r: r.get("databaseId") or 0)
+    jobs = run_jobs(newest)
+    if jobs is None or not jobs.dropped or jobs.ci is MainCI.RED:
+        return False
+    rerun_dropped(newest, jobs, tested)
+    return True
+
+
+def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
+    wt = ROOT / ".worktrees" / name
+    if not wt.is_dir():
+        raise Stop(f"{name}: no worktree")
+    os.environ["CARGO_TARGET_DIR"] = str(wt / "target")
+    branch = run("git", "branch", "--show-current", cwd=wt)
+    view = gh_json("pr", "view", branch, "--json", "number,state,labels")
+    if not isinstance(view, dict) or view.get("state") != "OPEN":
+        raise Stop(f"{name}: no open PR for {branch}")
+    pr = view["number"]
+    if PARKED in label_names(view):
+        unpark(pr)
+    watch()
+
+    run("git", "fetch", "-q", "origin", cwd=wt)
+    old = remote_head(wt, branch)
+    if not old:
+        raise Stop(f"#{pr}: {branch} isn't on origin")
+    base = run("git", "rev-parse", "origin/main", cwd=wt)
+    if subprocess.run(("git", "rebase", "-q", "origin/main"), cwd=wt, capture_output=True, check=False).returncode:
+        run("git", "rebase", "--abort", cwd=wt, check=False)
+        raise Stop(f"#{pr}: rebase conflict")
+    lane = lanes(run("bash", "scripts/changed-paths.sh", "origin/main", "HEAD", cwd=wt))
+    if lane.get("docs-only") == "true":
+        docs_checks(wt, pr)
+    else:
+        quick_ci(wt, pr)
+
+    tested = run("git", "rev-parse", "HEAD", cwd=wt)
+    if old != tested:
+        push = subprocess.run(
+            ("git", "push", "-q", f"--force-with-lease={branch}:{old}", "origin", "HEAD"),
+            cwd=wt,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if push.returncode or re.search(r"bypass", push.stderr, re.IGNORECASE):
+            raise Stop(f"#{pr}: push failed or bypassed a rule; not marking ready: {push.stderr.strip()[-300:]}")
+    if remote_head(wt, branch) != tested:
+        raise Stop(f"#{pr}: GitHub's head isn't the tested head")
+    if fixes_main:
+        say(f"#{pr} fixes main: not waiting for main's CI on {base[:9]}")
+    else:
+        await_main_green(base, pr)
+    run("gh", "pr", "ready", str(pr), check=False)
+    if ask_coderabbit:
+        await_coderabbit(pr, tested)
+    else:
+        view = pr_state(pr)
+        if view is not None and coderabbit_verdict(view, tested) is Review.FINDINGS:
+            raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    try:
+        auto = subprocess.run(
+            ("gh", "pr", "merge", str(pr), "--auto", "--squash"),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=GH_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise Stop(f"#{pr}: `gh pr merge --auto` gave no answer in {GH_TIMEOUT_S:g} s; check the PR") from None
+    by_hand = auto.returncode != 0 and "stack" in (auto.stderr + auto.stdout).lower()
+    if auto.returncode and not by_hand:
+        raise Stop(f"`gh pr merge` failed: {(auto.stderr or auto.stdout).strip()[-300:]}")
+    if by_hand:
+        say(f"#{pr} ready at {tested[:9]}; GitHub counts it in a stack, so it merges by hand once its checks pass")
+    else:
+        say(f"#{pr} ready, auto-merge on at {tested[:9]}")
+    asked = False
+
+    deadline = time.monotonic() + MERGE_DEADLINE_S
+    with Listener(pr) as events:
+        while True:
+            watch()
+            view = pr_state(pr)
+            if view is not None:  # None: a network or API error; ask again on the next wake
+                verdict = judge_wait(view, tested, required_names())
+                # A failure only CI's own required jobs show may be a dropped shard;
+                # red-first or the title failing is never one.
+                dropped_maybe = (
+                    verdict is Wait.CHECK_FAILED
+                    and all(name in CI_FEEDERS for name in failed_checks(view, required_names()))
+                ) or (verdict is Wait.KEEP_WAITING and cancelled_required(view, required_names()))
+                if dropped_maybe and pr_dropped(branch, tested):
+                    verdict = Wait.KEEP_WAITING
+                if verdict is Wait.MERGED:
+                    break
+                if by_hand and not asked and verdict is Wait.KEEP_WAITING and required_checks_passed(pr):
+                    try:
+                        merge_async(pr, tested, view.get("title") or "")
+                        asked = True
+                    except NoAnswer as late:
+                        # GitHub may have merged anyway: the next read says so, or asks again.
+                        say(f"#{pr}: {late}; reading the PR again")
+                if verdict is Wait.CHECK_FAILED:
+                    raise Stop(f"#{pr}: failed checks: {', '.join(failed_checks(view))}")
+                if verdict is Wait.REVIEW_FINDINGS:
+                    run("gh", "pr", "merge", str(pr), "--disable-auto", check=False)
+                    raise Stop(
+                        f"#{pr}: review findings from {', '.join(review_findings(view, tested))} "
+                        "on the tested head; auto-merge turned off"
+                    )
+                if verdict is not Wait.KEEP_WAITING:
+                    raise Stop(f"#{pr}: {verdict.value}")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
+            events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
+
+    merged = (pr_state(pr) or {}).get("mergeCommit") or {}
+    run("git", "fetch", "-q", "origin", cwd=wt)
+    same = (
+        subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
+    )
+    if not same:
+        raise Stop(f"#{pr} merged, but main's tree differs from the tested one; check before the next")
+    say(f"#{pr} merged; main holds the tested tree")
+    clean_up(wt, branch, pr)
+
+
+def clean_up(wt: Path, branch: str, pr: int) -> None:
+    """Bundle the merged branch, check the bundle, then remove its worktree
+    (target folder included) and the branch here and on GitHub (the standing
+    cleanup go-ahead). Anything off is said and left in place; it never
+    stops the train, since the PR has already landed."""
+    if run("git", "status", "--short", "--untracked-files=no", cwd=wt, check=False):
+        say(f"#{pr} cleanup skipped: {wt.name} has uncommitted changes")
+        return
+    BUNDLES.mkdir(parents=True, exist_ok=True)
+    bundle = BUNDLES / f"{safe_name(branch)}.bundle"
+    made = subprocess.run(
+        ("git", "bundle", "create", str(bundle), branch),
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    checked = (
+        made.returncode == 0
+        and subprocess.run(
+            ("git", "bundle", "verify", "-q", str(bundle)),
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        ).returncode
+        == 0
+    )
+    if not checked:
+        say(f"#{pr} cleanup skipped: the bundle of {branch} didn't verify")
+        return
+    steps = [
+        ("git", "worktree", "remove", str(wt)),
+        ("git", "branch", "-D", branch),
+        ("git", "push", "-q", "origin", "--delete", branch),
+    ]
+    for step in steps:
+        done = subprocess.run(step, cwd=ROOT, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+        gone = "remote ref does not exist" in done.stderr  # GitHub already deleted it
+        if done.returncode and not gone:
+            say(f"#{pr} cleanup stopped at `{' '.join(step[:3])}`: {done.stderr.strip()[-200:]}")
+            return
+    say(f"#{pr} cleaned up: bundle {bundle.name}, worktree, branch here and on GitHub")
+
+
+def await_coderabbit(pr: int, tested: str) -> None:
+    """Ask CodeRabbit to review the tested head unless it already has, and
+    wait for its verdict: findings or no verdict in time stop the train."""
+    view = pr_state(pr)
+    if view is not None and coderabbit_verdict(view, tested) is Review.CLEAN:
+        say(f"#{pr} CodeRabbit already found nothing on {tested[:9]}")
+        return
+    run("gh", "pr", "comment", str(pr), "--body", "@coderabbitai review")
+    asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    say(f"#{pr} asked CodeRabbit to review {tested[:9]}")
+    deadline = time.monotonic() + REVIEW_DEADLINE_S
+    asks_left = RATE_LIMIT_RETRIES
+    with Listener(pr) as events:
+        while True:
+            watch()
+            view = pr_state(pr)
+            if view is not None:
+                if view.get("headRefOid") != tested:
+                    raise Stop(f"#{pr}: head moved while CodeRabbit reviewed")
+                verdict = coderabbit_verdict(view, tested)
+                if verdict is Review.CLEAN:
+                    return
+                if verdict is Review.FINDINGS:
+                    raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+                minutes = rate_limited_for(view, asked)
+                if minutes is not None:
+                    if not asks_left:
+                        raise Stop(f"#{pr}: CodeRabbit is still rate limited; auto-merge not turned on")
+                    asks_left -= 1
+                    say(f"#{pr} CodeRabbit is rate limited for {minutes} min; asking again after it")
+                    time.sleep((minutes + 2) * 60)
+                    run("gh", "pr", "comment", str(pr), "--body", "@coderabbitai review")
+                    asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+                    say(f"#{pr} asked CodeRabbit again to review {tested[:9]}")
+                    deadline = time.monotonic() + REVIEW_DEADLINE_S
+                    continue
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Stop(
+                    f"#{pr}: no CodeRabbit verdict on {tested[:9]} after "
+                    f"{REVIEW_DEADLINE_S // 60} min; auto-merge not turned on"
+                )
+            events.wait(min(left, REVIEW_POLL_S))
+
+
+# --- batches: test the combined tree once (CI audit, 2026-12-16) --------------
+#
+# GitHub's merge queue needs an organization's repository; this is its idea
+# by hand. The ruleset doesn't require a PR to be up to date
+# (strict_required_status_checks_policy false) and allows squash alone, so
+# PRs whose own heads passed their required checks can be squashed onto
+# main one after another without a rebase and a rerun each, once the tree
+# they make together has passed CI. `preflight_problems` refuses a batch if
+# either setting changes.
+
+MAX_BATCH = 3
+MAX_REBUILDS = 2  # a combined tree is rebuilt at most this often (main moved, run abandoned)
+CI_REPORT_S = 3 * 3600  # a combined run with no verdict by then is abandoned
+DISPATCH_FIND_S = 5 * 60  # time for a dispatched run to show in the runs list
+OPTIONAL_WAIT_S = 45 * 60  # after a green batch lands, time for the optional jobs before the run is canceled
+READ_DEADLINE_S = 15 * 60
+READ_RETRY_S = 30
+BATCH_WT = ROOT / ".worktrees" / "train-batch"
+BATCH_LOCK = SCRATCH / "state" / "batch.lock"
+RECEIPTS = SCRATCH / "state" / "receipts"
+BEHAVIOUR = "behaviour"
+RED_FIRST = "Red-first check"
+# Jobs ci.yml starts on any workflow_dispatch run that no required check
+# needs: the full mutation run, 64 shards of up to 165 min, 8 at once.
+FULL_MUTANTS = "Mutation testing (full"
+# The required check ci.yml reports only on a pull_request run (`changes`,
+# `mutants-shard` and `mutants` are pull_request-only jobs).
+PR_ONLY = frozenset({"Mutation testing (changed code)"})
+UNGATED = "prefix landed, tree not gated as such"
+
+
+@dataclass(frozen=True)
+class Member:
+    """A PR in a batch, as the preconditions read it."""
+
+    number: int
+    title: str
+    head: str
+    branch: str
+
+
+@dataclass(frozen=True)
+class Built:
+    """A combined tree: `base` (main's tip it was built on) and, per member in
+    order, the squash commit and the tree after it."""
+
+    base: str
+    steps: tuple[tuple[str, str], ...]
+
+    @property
+    def commit(self) -> str:
+        return self.steps[-1][0]
+
+    @property
+    def tree(self) -> str:
+        return self.steps[-1][1]
+
+
+class Conflict(Exception):
+    """Squashing the member at `index` onto the ones before it conflicted."""
+
+    def __init__(self, index: int, detail: str = "") -> None:
+        super().__init__(f"member {index} conflicts: {detail}")
+        self.index = index
+
+
+class CIVerdict(enum.Enum):
+    GREEN = "green"
+    RED = "red"
+    ABANDONED = "abandoned"  # no verdict in time, or GitHub never started a required job
+
+
+@dataclass(frozen=True)
+class CIResult:
+    verdict: CIVerdict
+    run_id: int = 0
+    branch: str = ""
+    failed: tuple[str, ...] = ()
+    why: str = ""
+
+    @property
+    def green(self) -> bool:
+        return self.verdict is CIVerdict.GREEN
+
+
+def parse_batch(args: list[str]) -> list[int] | None:
+    """`--batch`'s PR numbers (`#` allowed), one to `MAX_BATCH`, each once; None for usage."""
+    numbers = [arg.removeprefix("#") for arg in args]
+    if not numbers or len(numbers) > MAX_BATCH or not all(n.isdigit() for n in numbers):
+        return None
+    parsed = [int(n) for n in numbers]
+    return parsed if len(set(parsed)) == len(parsed) else None
+
+
+def preflight_problems(rules: object) -> list[str]:
+    """What in `GET /repos/{o}/{r}/rules/branches/main`'s answer makes a batch
+    unsafe: required checks strict (a PR must be up to date, so a squash on a
+    newer main is no longer what its checks passed), a merge method beside
+    squash, or required check names other than the ones this file gates."""
+    rules = rules if isinstance(rules, list) else []
+    by_type = {rule.get("type"): rule.get("parameters") or {} for rule in rules if isinstance(rule, dict)}
+    problems = []
+    checks = by_type.get("required_status_checks")
+    if checks is None:
+        problems.append("main has no required status checks rule")
+    elif checks.get("strict_required_status_checks_policy") is not False:
+        problems.append("required checks are strict: a PR must be up to date, so batching is off")
+    methods = (by_type.get("pull_request") or {}).get("allowed_merge_methods")
+    if methods != ["squash"]:
+        problems.append(f"allowed merge methods are {methods}, not squash alone")
+    names = parse_required(rules)
+    if names != REQUIRED_FALLBACK:
+        added, gone = sorted(names - REQUIRED_FALLBACK), sorted(REQUIRED_FALLBACK - names)
+        problems.append(f"required checks changed (new {added}, gone {gone}); update REQUIRED_FALLBACK and CI_FEEDERS")
+    return problems
+
+
+def batch_refusals(pr: dict, open_list: list[dict], seen: set[str], checks: list[dict]) -> list[str]:
+    """Why `pr` (BATCH_PR's answer, labels flattened) can't join a batch.
+    `open_list` is every open PR, `seen` the review ids the train has said
+    (WATCH_STATE), `checks` `gh pr checks --required --json name,bucket` on
+    its head."""
+    head = pr.get("headRefOid") or ""
+    reasons = []
+    if pr.get("state") != "OPEN":
+        reasons.append(f"is {str(pr.get('state')).lower()}")
+    if pr.get("isDraft"):
+        reasons.append("is a draft")
+    if PARKED in label_names(pr):
+        reasons.append("is parked")
+    first_line = ((pr.get("body") or "").splitlines() or [""])[0]
+    if pr.get("baseRefName") != "main" or STACKED_ON.search(first_line):
+        reasons.append("is stacked; land it singly (merge-async)")
+    above = [p["number"] for p in open_list if p.get("baseRefName") == pr.get("headRefName")]
+    if above:
+        reasons.append(f"has {', '.join(f'#{n}' for n in above)} stacked on it; land it singly")
+    findings = review_findings(pr, head)
+    if findings:
+        reasons.append(f"review findings on its head from {', '.join(findings)}")
+    for review in nodes(pr.get("reviews")):
+        if review.get("state") != "PENDING" and review.get("id") not in seen:
+            reasons.append(f"unread review by {(review.get('author') or {}).get('login', '?')}")
+    buckets = {check.get("name"): check.get("bucket") for check in checks}
+    for name in sorted(REQUIRED_FALLBACK):
+        if buckets.get(name) not in {"pass", "skipping"}:
+            reasons.append(f"required check {name!r} is {buckets.get(name) or 'missing'} on {head[:9]}")
+    if BEHAVIOUR in label_names(pr) and buckets.get(RED_FIRST) != "pass":
+        reasons.append(f"labeled {BEHAVIOUR} but the red-first check hasn't passed")
+    return reasons
+
+
+def merge_refusal(pr: dict | None, tested: str) -> str | None:
+    """Re-read just before a PR merges: why it mustn't (closed, a draft,
+    parked, its head moved off the tested one); None when it may."""
+    if pr is None:
+        return "couldn't be read"
+    if pr.get("state") != "OPEN":
+        return f"is {str(pr.get('state')).lower()}"
+    if pr.get("isDraft"):
+        return "became a draft"
+    if PARKED in label_names(pr):
+        return "was parked"
+    if pr.get("headRefOid") != tested:
+        return f"head moved to {(pr.get('headRefOid') or '?')[:9]} from the tested {tested[:9]}"
+    return None
+
+
+def plan_batch(
+    order: list[int], main_conflicts: set[int], pair_conflicts: set[frozenset[int]]
+) -> tuple[list[int], list[int]]:
+    """The batch and the PRs left to land singly, in the given order: a PR
+    joins unless it conflicts with main or with one already in. A batch of
+    fewer than two is no batch."""
+    batch: list[int] = []
+    single: list[int] = []
+    for n in order:
+        if n in main_conflicts or any(frozenset((n, b)) in pair_conflicts for b in batch):
+            single.append(n)
+        else:
+            batch.append(n)
+    if len(batch) < 2:
+        return [], list(order)
+    return batch, single
+
+
+def split_on_conflict(members: list[Member], index: int) -> tuple[list[Member], list[Member]]:
+    """The members before the one that conflicted stay a batch if two or
+    more; the rest land singly."""
+    if index < 2:
+        return [], list(members)
+    return list(members[:index]), list(members[index:])
+
+
+class Gate(enum.Enum):
+    MERGE = "merge"
+    MAIN_MOVED = "main moved since the build"
+    HEAD_CHANGED = "a PR's head changed since the build"
+
+
+def merge_gate(tested: dict[int, str], now: dict[int, str | None], base: str, main_now: str) -> Gate:
+    """After a green run: merge only the tree that ran. A changed head
+    (None: no longer open) aborts; a moved main means rebuild and retest."""
+    if any(now.get(n) != head for n, head in tested.items()):
+        return Gate.HEAD_CHANGED
+    if main_now != base:
+        return Gate.MAIN_MOVED
+    return Gate.MERGE
+
+
+class Landed(enum.Enum):
+    OK = "ok"
+    MAIN_MOVED = "main moved under the batch"
+    TREE_DIFFERS = "main's tree differs from the tested one"
+
+
+def landed_verdict(parent: str, tree: str, expected_parent: str, expected_tree: str) -> Landed:
+    """One merge's squash commit against the plan: on the commit before it, holding the tree tested."""
+    if parent != expected_parent:
+        return Landed.MAIN_MOVED
+    if tree != expected_tree:
+        return Landed.TREE_DIFFERS
+    return Landed.OK
+
+
+def dispatch_required(required: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """The required checks a workflow_dispatch run of ci.yml reports, which
+    gate the combined run, and the rest (red-first and the title are other
+    workflows, the mutation check pull_request-only), which each member's own
+    head passed."""
+    gated = frozenset(name for name in required if name in CI_FEEDERS and name not in PR_ONLY)
+    return gated, required - gated
+
+
+def failing_jobs(jobs: list[dict], required: frozenset[str]) -> tuple[str, ...]:
+    """The failed jobs a required check gates on."""
+    return tuple(
+        j.get("name") or "?"
+        for j in jobs
+        if gates(j.get("name") or "", required) and (j.get("conclusion") or "").lower() in FAILED_JOB
+    )
+
+
+# A failing job and the changed-paths lane of the paths it checks; any other
+# job checks code (`docs-only` not "true").
+JOB_LANES = (
+    ("UI journeys", "ui"),
+    ("UI build", "ui"),
+    ("Service managers", "service"),
+    ("Check (macos-latest)", "macos"),
+)
+
+
+def job_lane(name: str) -> str:
+    return next((lane for prefix, lane in JOB_LANES if name.startswith(prefix)), "code")
+
+
+def touches(member_lanes: dict[str, str], lane: str) -> bool:
+    if lane == "code":
+        return member_lanes.get("docs-only") != "true"
+    return member_lanes.get(lane) == "true"
+
+
+def bisect_candidate(order: list[int], member_lanes: dict[int, dict[str, str]], failed: tuple[str, ...]) -> int:
+    """The member to retest alone after a red batch: the one whose changed
+    paths (scripts/changed-paths.sh's lanes) cover every failing job's lane,
+    when exactly one does; otherwise the first."""
+    needed = {job_lane(name) for name in failed}
+    if needed:
+        matching = [n for n in order if all(touches(member_lanes.get(n) or {}, lane) for lane in needed)]
+        if len(matching) == 1:
+            return matching[0]
+    return order[0]
+
+
+@dataclass(frozen=True)
+class BisectVerdict:
+    """`culprit`: the PR that failed (alone, or with the retested one when it
+    passed alone); `suspects` when one run can't tell; `land`: the retested
+    PR, green alone on main, so it may merge."""
+
+    culprit: int | None
+    suspects: tuple[int, ...]
+    land: int | None
+
+
+def bisect_verdict(order: list[int], candidate: int, alone_green: bool) -> BisectVerdict:
+    others = tuple(n for n in order if n != candidate)
+    if not alone_green:
+        return BisectVerdict(candidate, (), None)
+    if len(others) == 1:
+        return BisectVerdict(others[0], (), candidate)
+    return BisectVerdict(None, others, candidate)
+
+
+def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S):
+    """`read()` until it gives an answer (None: a failed read, a rate limit or
+    a network error), saying once that it retries; a failed read is never a
+    verdict. Stops after `deadline_s`."""
+    deadline = time.monotonic() + deadline_s
+    said = False
+    while True:
+        got = read()
+        if got is not None:
+            return got
+        if time.monotonic() > deadline:
+            raise Stop(f"couldn't read {what} for {deadline_s / 60:g} min; nothing was counted as red")
+        if not said:
+            say(f"couldn't read {what}; retrying")
+            said = True
+        time.sleep(READ_RETRY_S)
+
+
+class Receipt:
+    """One JSON receipt per batch under state/receipts/, rewritten whole at
+    each step (so a crash leaves the steps so far, outcome "running"). Option
+    H may skip main's push run for a commit only when a receipt lists it under
+    `gated` with that commit's tree; `ungated` commits (a batch's prefix, or a
+    merge after which the train stopped) never count."""
+
+    def __init__(self, path: Path, data: dict) -> None:
+        self.path = path
+        self.data: dict[str, Any] = {
+            "format": 1,
+            "started": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "finished": None,
+            "dry_run": False,
+            "prs": [],
+            "batch": [],
+            "single": [],
+            "attempts": [],
+            "bisect": None,
+            "merges": [],
+            "gated": [],
+            "ungated": [],
+            "optional": None,
+            "outcome": "running",
+            "stop": None,
+            **data,
+        }
+        self.write()
+
+    def write(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = self.path.with_suffix(".tmp")
+        fresh.write_text(json.dumps(self.data, indent=1) + "\n")
+        fresh.replace(self.path)
+
+    def update(self, **values: object) -> None:
+        self.data.update(values)
+        self.write()
+
+    def append(self, key: str, item: dict) -> None:
+        self.data[key].append(item)
+        self.write()
+
+
+def attempt_record(kind: str, members: list[Member], built: Built, result: CIResult | None, not_gated) -> dict:
+    return {
+        "kind": kind,
+        "prs": [m.number for m in members],
+        "base": built.base,
+        "steps": [
+            {"pr": m.number, "head": m.head, "commit": commit, "tree": tree}
+            for m, (commit, tree) in zip(members, built.steps, strict=True)
+        ],
+        "combined_commit": built.commit,
+        "combined_tree": built.tree,
+        "branch": result.branch if result else None,
+        "run_id": result.run_id if result else None,
+        "result": result.verdict.value if result else "dry-run",
+        "failed_jobs": list(result.failed) if result else [],
+        "why": result.why if result else "",
+        "not_gated_on_dispatch": sorted(not_gated),
+    }
+
+
+def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Built, CIResult | None]:
+    """Build the members on main's tip, run the local gate, then CI on the
+    combined tree, until a green run whose tree is still main plus exactly
+    these heads, or a red one. A moved main or an abandoned run rebuilds, at
+    most MAX_REBUILDS times; a changed head stops. A dry run stops after the
+    local gate (result None). Raises Conflict from the build. The required
+    names are REQUIRED_FALLBACK: the preflight refuses a batch otherwise."""
+    _, not_gated = dispatch_required(REQUIRED_FALLBACK)
+    for _ in range(MAX_REBUILDS + 1):
+        base = ops.main_head()
+        ops.await_main(base, members[0].number)
+        built = ops.build(base, members)
+        ops.local_checks(built, members)
+        if ops.dry_run:
+            receipt.append("attempts", attempt_record(kind, members, built, None, not_gated))
+            return built, None
+        result = ops.ci(built, members)
+        receipt.append("attempts", attempt_record(kind, members, built, result, not_gated))
+        if result.verdict is CIVerdict.RED:
+            ops.finish(result, wait_optional=False)
+            return built, result
+        if result.verdict is CIVerdict.ABANDONED:
+            ops.finish(result, wait_optional=False)
+            say(f"combined run {result.run_id} abandoned ({result.why}); rebuilding")
+            continue
+        gate = merge_gate({m.number: m.head for m in members}, ops.heads(members), base, ops.main_head())
+        if gate is Gate.MERGE:
+            return built, result
+        ops.finish(result, wait_optional=False)
+        if gate is Gate.HEAD_CHANGED:
+            raise Stop(f"{gate.value} (tested {', '.join(f'#{m.number}' for m in members)}); nothing merged")
+        say(f"main moved from {base[:9]} while run {result.run_id} ran; rebuilding on the new main")
+    raise Stop(f"no mergeable green run after {MAX_REBUILDS + 1} builds; nothing merged")
+
+
+def merge_all(members: list[Member], built: Built, result: CIResult, ops, receipt: Receipt) -> None:
+    """Merge each member in order, pinned to its tested head, re-reading it
+    first; after each, main's new commit must sit on the one before and hold
+    the tree tested up to it. Any refusal or mismatch stops; what merged stays
+    merged, recorded as ungated, and only the batch's last commit, when every
+    merge checked out, is gated."""
+    expected_parent = built.base
+    landed: list[tuple[int, str]] = []
+
+    def stop(why: str) -> Stop:
+        for number, commit in landed:
+            receipt.append("ungated", {"pr": number, "commit": commit, "why": UNGATED})
+        receipt.update(outcome="prefix-landed" if landed else "stopped")
+        done = ", ".join(f"#{n}" for n, _ in landed) or "none"
+        return Stop(f"{why}; merged before it: {done}; the rest is left for the next batch")
+
+    for member, (_, tree) in zip(members, built.steps, strict=True):
+        refusal = merge_refusal(ops.reread(member.number), member.head)
+        if refusal:
+            raise stop(f"#{member.number} {refusal}")
+        tip = ops.main_head()
+        if tip != expected_parent:
+            raise stop(f"main moved to {tip[:9]} mid-batch, before #{member.number}")
+        try:
+            commit = ops.merge(member)
+        except Stop as refused:
+            raise stop(f"#{member.number} merge refused: {refused}") from None
+        parent, observed = ops.landed(commit)
+        verdict = landed_verdict(parent, observed, expected_parent, tree)
+        receipt.append(
+            "merges",
+            {
+                "pr": member.number,
+                "head": member.head,
+                "merge_commit": commit,
+                "parent": parent,
+                "observed_tree": observed,
+                "expected_tree": tree,
+                "verdict": verdict.value,
+            },
+        )
+        landed.append((member.number, commit))
+        if verdict is not Landed.OK:
+            raise stop(f"#{member.number} merged as {commit[:9]}, but {verdict.value}")
+        say(f"#{member.number} merged as {commit[:9]}; main holds the tree tested up to it")
+        expected_parent = commit
+    for number, commit in landed[:-1]:
+        receipt.append("ungated", {"pr": number, "commit": commit, "why": UNGATED})
+    receipt.append(
+        "gated",
+        {"commit": landed[-1][1], "tree": built.tree, "run_id": result.run_id, "run_kind": "workflow_dispatch"},
+    )
+
+
+def bisect(members: list[Member], red: CIResult, ops, receipt: Receipt) -> Stop:
+    """After a red batch: retest one member alone on main (one run), land it
+    if it passes, and say which PR failed. Returns the Stop to raise."""
+    order = [m.number for m in members]
+    candidate = bisect_candidate(order, {m.number: ops.member_lanes(m) for m in members}, red.failed)
+    say(
+        f"batch {' '.join(f'#{n}' for n in order)} red ({', '.join(red.failed) or red.why}); retesting #{candidate} alone"
+    )
+    member = next(m for m in members if m.number == candidate)
+    try:
+        built, alone = settle([member], ops, receipt, "bisect")
+    except Conflict as conflict:
+        raise Stop(f"#{candidate} alone conflicts with main: {conflict}") from None
+    assert alone is not None  # the dry run returns before any run, never reaching a bisect
+    verdict = bisect_verdict(order, candidate, alone.green)
+    receipt.update(
+        bisect={
+            "retested": candidate,
+            "run_id": alone.run_id,
+            "result": alone.verdict.value,
+            "failed_jobs": list(alone.failed),
+            "culprit": verdict.culprit,
+            "suspects": list(verdict.suspects),
+        }
+    )
+    if verdict.land is not None:
+        merge_all([member], built, alone, ops, receipt)
+        receipt.update(optional=ops.finish(alone, wait_optional=True))
+    receipt.update(outcome="red")
+    failed = ", ".join(red.failed) or red.why
+    if verdict.culprit == candidate:
+        return Stop(f"#{candidate} fails alone ({', '.join(alone.failed)}); the batch's failing jobs: {failed}")
+    if verdict.culprit is not None:
+        return Stop(
+            f"#{verdict.culprit} fails, alone or with #{candidate}, which passed alone and merged; failing jobs: {failed}"
+        )
+    suspects = " ".join(f"#{n}" for n in verdict.suspects)
+    return Stop(f"#{candidate} passed alone and merged; one of {suspects} (or the two together) fails: {failed}")
+
+
+def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt) -> None:
+    """Land `batch` as one tested tree, then each of `single` on its own. A
+    conflict while building shrinks the batch (the rest lands singly); a red
+    batch is bisected and stops the train."""
+    order = {m.number: i for i, m in enumerate([*batch, *single])}
+    while batch:
+        try:
+            built, result = settle(batch, ops, receipt, "batch")
+        except Conflict as conflict:
+            batch, rest = split_on_conflict(batch, conflict.index)
+            single = sorted([*rest, *single], key=lambda m: order[m.number])
+            receipt.update(batch=[m.number for m in batch], single=[m.number for m in single])
+            say(f"{conflict}; {len(rest)} PR(s) fall back to landing singly")
+            continue
+        if result is None:
+            say(
+                f"dry run: would push {built.commit[:9]} (tree {built.tree[:9]}) to a train/ branch, "
+                f"dispatch CI on it, then merge {' '.join(f'#{m.number}' for m in batch)} in order"
+            )
+            break
+        if not result.green:
+            raise (
+                bisect(batch, result, ops, receipt)
+                if len(batch) > 1
+                else Stop(f"#{batch[0].number} red alone: {', '.join(result.failed) or result.why}")
+            )
+        try:
+            merge_all(batch, built, result, ops, receipt)
+        finally:
+            receipt.update(optional=ops.finish(result, wait_optional=receipt.data["outcome"] == "running"))
+        receipt.update(outcome="landed")
+        break
+    for member in single:
+        land_one(member, ops, receipt)
+    if ops.dry_run:
+        receipt.update(outcome="dry-run")
+    elif receipt.data["outcome"] == "running":
+        receipt.update(outcome="single")
+
+
+def land_one(member: Member, ops, receipt: Receipt) -> None:
+    """A PR outside the batch. If its head already contains main's tip and
+    its required checks passed there, its own PR run tested exactly the tree
+    a squash makes: it merges directly, pinned, and main must then hold its
+    head's tree. Otherwise the single-PR train lands it (rebase, quick-ci,
+    push, auto-merge)."""
+    tip = ops.main_head()
+    view = ops.reread(member.number)
+    direct = merge_refusal(view, member.head) is None and ops.contains(member.head, tip) and ops.required_green(member)
+    if ops.dry_run:
+        say(
+            f"dry run: #{member.number} would {'merge directly' if direct else 'land singly (rebase, quick-ci, auto-merge)'}"
+        )
+        return
+    if not direct:
+        ops.land_single(member)
+        receipt.append("merges", {"pr": member.number, "verdict": "landed by the single-PR train (its own tree check)"})
+        return
+    commit = ops.merge(member)
+    parent, observed = ops.landed(commit)
+    verdict = landed_verdict(parent, observed, tip, ops.tree_of(member.head))
+    receipt.append(
+        "merges",
+        {
+            "pr": member.number,
+            "head": member.head,
+            "merge_commit": commit,
+            "parent": parent,
+            "observed_tree": observed,
+            "expected_tree": ops.tree_of(member.head),
+            "verdict": verdict.value,
+        },
+    )
+    if verdict is not Landed.OK:
+        receipt.append("ungated", {"pr": member.number, "commit": commit, "why": verdict.value})
+        raise Stop(f"#{member.number} merged directly as {commit[:9]}, but {verdict.value}")
+    receipt.append("gated", {"commit": commit, "tree": observed, "run_id": None, "run_kind": "pull_request"})
+    say(f"#{member.number} contained main's tip; merged directly as {commit[:9]}")
+
+
+# --- batches: the real git and GitHub side ------------------------------------
+
+
+def git(*args: str, cwd: Path = ROOT, check: bool = True) -> subprocess.CompletedProcess:
+    done = subprocess.run(
+        ("git", *args), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
+    )
+    if check and done.returncode:
+        raise Stop(f"`git {' '.join(args[:2])}` failed: {(done.stderr or done.stdout).strip()[-300:]}")
+    return done
+
+
+def have(sha: str, cwd: Path = ROOT) -> None:
+    """Make sure the object is here, fetching it by id if not."""
+    if git("cat-file", "-e", f"{sha}^{{commit}}", cwd=cwd, check=False).returncode:
+        git("fetch", "-q", "origin", sha, cwd=cwd)
+
+
+def squash_tree(base: str, head: str, cwd: Path = ROOT) -> str | None:
+    """The tree squashing `head` onto `base` makes (GitHub's squash: a merge
+    from their merge base), with no checkout; None on a conflict."""
+    done = git("merge-tree", "--write-tree", base, head, cwd=cwd, check=False)
+    if done.returncode == 1:
+        return None
+    if done.returncode:
+        raise Stop(f"`git merge-tree` failed: {done.stderr.strip()[-300:]}")
+    return done.stdout.split("\n", 1)[0]
+
+
+def conflicts(base: str, heads: dict[int, str], cwd: Path = ROOT) -> tuple[set[int], set[frozenset[int]]]:
+    """The PRs that conflict with `base` and the pairs that conflict with each
+    other, each squashed onto `base` (`git merge-tree`, no checkout). The repo
+    has no union-merge files (.gitattributes), so every conflict counts."""
+    squashed = {n: squash_tree(base, head, cwd) for n, head in heads.items()}
+    with_main = {n for n, tree in squashed.items() if tree is None}
+    trees = {n: tree for n, tree in squashed.items() if tree is not None}
+    pairs: set[frozenset[int]] = set()
+    ok = list(trees)
+    for i, a in enumerate(ok):
+        for b in ok[i + 1 :]:
+            done = git("merge-tree", "--write-tree", f"--merge-base={base}", trees[a], trees[b], cwd=cwd, check=False)
+            if done.returncode == 1:
+                pairs.add(frozenset((a, b)))
+            elif done.returncode:
+                raise Stop(f"`git merge-tree` failed: {done.stderr.strip()[-300:]}")
+    return with_main, pairs
+
+
+def build_combined(wt: Path, base: str, members: list[Member]) -> Built:
+    """In the train's own worktree `wt`: main's tip, then `git merge --squash`
+    of each member's tested head, committed as GitHub will title its squash.
+    Raises Conflict (worktree reset) at the first that doesn't apply."""
+    if not wt.is_dir():
+        git("worktree", "add", "-q", "--detach", str(wt), base)
+    git("checkout", "-q", "--detach", "--force", base, cwd=wt)
+    git("reset", "-q", "--hard", base, cwd=wt)
+    git("clean", "-q", "-fdx", "-e", "target", cwd=wt)
+    steps = []
+    for index, member in enumerate(members):
+        have(member.head, wt)
+        done = git("merge", "--squash", member.head, cwd=wt, check=False)
+        if done.returncode:
+            git("reset", "-q", "--hard", "HEAD", cwd=wt)
+            raise Conflict(index, f"#{member.number}: {(done.stdout + done.stderr).strip()[-200:]}")
+        git("commit", "-q", "--allow-empty", "--no-verify", "-m", f"{member.title} (#{member.number})", cwd=wt)
+        sha = git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+        steps.append((sha, git("rev-parse", "HEAD^{tree}", cwd=wt).stdout.strip()))
+    return Built(base, tuple(steps))
+
+
+BATCH_PR = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number title state isDraft body headRefOid headRefName baseRefName
+      labels(first: 30) { nodes { name } }
+      reviews(last: 50) { nodes { id author { login } state body commit { oid } } }
+    }
+  }
+}"""
+
+
+def batch_pr(pr: int) -> dict | None:
+    """What the preconditions and the re-read before a merge need; labels as a list. None on a failed read."""
+    answer = gh_json(
+        "api",
+        "graphql",
+        "-f",
+        f"query={BATCH_PR}",
+        "-F",
+        f"owner={REPO[0]}",
+        "-F",
+        f"name={REPO[1]}",
+        "-F",
+        f"number={pr}",
+    )
+    view = (((answer if isinstance(answer, dict) else {}).get("data") or {}).get("repository") or {}).get("pullRequest")
+    if not isinstance(view, dict):
+        return None
+    return {**view, "labels": nodes(view.get("labels"))}
+
+
+def required_buckets(pr: int) -> list[dict] | None:
+    """`gh pr checks --required --json name,bucket` on the PR's head (GitHub's
+    newest result per check, as the ruleset reads it); None on a failed read."""
+    answer = gh_json("pr", "checks", str(pr), "--repo", "/".join(REPO), "--required", "--json", "name,bucket")
+    return answer if isinstance(answer, list) else None
+
+
+def worktree_for(branch: str) -> str | None:
+    """The name of the worktree under .worktrees/ with `branch` checked out."""
+    path = None
+    for line in git("worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line.removeprefix("worktree "))
+        elif line == f"branch refs/heads/{branch}" and path is not None and path.parent == ROOT / ".worktrees":
+            return path.name
+    return None
+
+
+class GitHubBatch:
+    """The batch's side effects: git in the train's worktree, GitHub's API,
+    the dispatched CI runs. `close` cancels any run still live, deletes its
+    train/ branch and removes the worktree (target folder included)."""
+
+    def __init__(self, dry_run: bool) -> None:
+        self.dry_run = dry_run
+        self.live: dict[str, int | None] = {}  # train/ branch → its run id
+
+    def main_head(self) -> str:
+        def read() -> str | None:
+            try:
+                return remote_head(ROOT, "main") or None
+            except Stop:
+                return None
+
+        return read_retrying("main's tip", read)
+
+    def await_main(self, base: str, pr: int) -> None:
+        if self.dry_run:
+            say(f"dry run: would wait for main's CI on {base[:9]}")
+            return
+        await_main_green(base, pr)
+
+    def build(self, base: str, members: list[Member]) -> Built:
+        have(base)
+        built = build_combined(BATCH_WT, base, members)
+        say(f"built {' '.join(f'#{m.number}' for m in members)} on {base[:9]}: tree {built.tree[:9]}")
+        return built
+
+    def local_checks(self, built: Built, members: list[Member]) -> None:
+        os.environ["CARGO_TARGET_DIR"] = str(BATCH_WT / "target")
+        label = "batch-" + "-".join(str(m.number) for m in members)
+        lane = lanes(run("bash", "scripts/changed-paths.sh", built.base, "HEAD", cwd=BATCH_WT))
+        if lane.get("docs-only") == "true":
+            docs_checks(BATCH_WT, label)
+        else:
+            quick_ci(BATCH_WT, label)
+
+    def new_branch(self) -> str:
+        name = f"train/{datetime.now():%Y%m%d-%H%M}"
+        branch, n = name, 1
+        while remote_head(ROOT, branch):
+            n += 1
+            branch = f"{name}-{n}"
+        return branch
+
+    def ci(self, built: Built, members: list[Member]) -> CIResult:
+        gated, _ = dispatch_required(REQUIRED_FALLBACK)
+        branch = self.new_branch()
+        push = git("push", "-q", "origin", f"{built.commit}:refs/heads/{branch}", cwd=BATCH_WT, check=False)
+        if push.returncode or re.search(r"bypass", push.stderr, re.IGNORECASE):
+            raise Stop(f"push of {branch} failed or bypassed a rule: {push.stderr.strip()[-300:]}")
+        self.live[branch] = None
+        run("gh", "workflow", "run", "ci.yml", "--repo", "/".join(REPO), "--ref", branch)
+        found = self.find_run(branch, built.commit)
+        if found is None:
+            return CIResult(
+                CIVerdict.ABANDONED, 0, branch, why=f"no run showed for {branch} in {DISPATCH_FIND_S // 60} min"
+            )
+        run_id = found["databaseId"]
+        self.live[branch] = run_id
+        say(f"CI dispatched on {branch} ({built.commit[:9]}): run {run_id}")
+        deadline = time.monotonic() + CI_REPORT_S
+        while True:
+            view = read_retrying(
+                f"run {run_id}",
+                lambda: gh_json(
+                    "run", "view", str(run_id), "--repo", "/".join(REPO), "--json", "databaseId,status,conclusion"
+                ),
+            )
+            got = read_jobs(view, gated) if isinstance(view, dict) else None
+            if got is not None:
+                jobs, verdict = got
+                if any((j.get("name") or "").startswith(FULL_MUTANTS) for j in jobs):
+                    say_once(
+                        built.commit, f"run {run_id} also started ci.yml's full mutation run; canceled with the run"
+                    )
+                if verdict.dropped:
+                    why = f"GitHub never started {', '.join(verdict.dropped)}"
+                    return CIResult(CIVerdict.ABANDONED, run_id, branch, why=why)
+                if verdict.ci is MainCI.GREEN:
+                    return CIResult(CIVerdict.GREEN, run_id, branch)
+                if verdict.ci is MainCI.RED:
+                    return CIResult(CIVerdict.RED, run_id, branch, failing_jobs(jobs, gated))
+                if view.get("status") == "completed":
+                    return CIResult(
+                        CIVerdict.ABANDONED, run_id, branch, why="the run ended with no verdict on the required jobs"
+                    )
+            if time.monotonic() > deadline:
+                return CIResult(CIVerdict.ABANDONED, run_id, branch, why=f"no verdict in {CI_REPORT_S // 3600} h")
+            watch()
+            time.sleep(POLL_S)
+
+    def find_run(self, branch: str, commit: str) -> dict | None:
+        deadline = time.monotonic() + DISPATCH_FIND_S
+        while time.monotonic() < deadline:
+            runs = gh_json(
+                "run", "list", "--repo", "/".join(REPO), "--workflow", "CI", "--branch", branch,
+                "--event", "workflow_dispatch", "--json", "databaseId,status,conclusion,headSha",
+            )  # fmt: skip
+            mine = [r for r in runs if r.get("headSha") == commit] if isinstance(runs, list) else []
+            if mine:
+                return max(mine, key=lambda r: r.get("databaseId") or 0)
+            time.sleep(10)
+        return None
+
+    def finish(self, result: CIResult, wait_optional: bool) -> dict | None:
+        """Done with a combined run: after a batch landed, give its optional
+        jobs (but the full mutation run) up to OPTIONAL_WAIT_S and log their
+        failures; then cancel what still runs and delete the branch."""
+        summary_: dict | None = None
+        if result.run_id and wait_optional:
+            summary_ = self.optional_results(result)
+        self.drop(result.branch)
+        return summary_
+
+    def optional_results(self, result: CIResult) -> dict:
+        deadline = time.monotonic() + OPTIONAL_WAIT_S
+        gated, _ = dispatch_required(REQUIRED_FALLBACK)
+        while True:
+            got = read_jobs({"databaseId": result.run_id}, gated)
+            jobs = got[0] if got else []
+            rest = [j for j in jobs if not (j.get("name") or "").startswith(FULL_MUTANTS)]
+            unfinished = [j.get("name") or "?" for j in rest if j.get("status") != "completed"]
+            if got and (not unfinished or time.monotonic() > deadline):
+                failed = [
+                    j.get("name") or "?"
+                    for j in rest
+                    if not gates(j.get("name") or "", gated) and (j.get("conclusion") or "").lower() in FAILED_JOB
+                ]
+                for name in failed:
+                    say(f"optional job failed on the batch's run {result.run_id}: {name} (not gating)")
+                record_optional_failures(OPTIONAL_FAILURES, time.strftime("%Y-%m-%d"), result.branch, tuple(failed))
+                return {"run_id": result.run_id, "failed": failed, "unfinished": unfinished}
+            if time.monotonic() > deadline:
+                return {"run_id": result.run_id, "failed": [], "unfinished": ["(jobs unreadable)"]}
+            time.sleep(POLL_S)
+
+    def drop(self, branch: str) -> None:
+        run_id = self.live.pop(branch, None)
+        if run_id:
+            run("gh", "run", "cancel", str(run_id), "--repo", "/".join(REPO), check=False)
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                view = gh_json("run", "view", str(run_id), "--repo", "/".join(REPO), "--json", "status")
+                if isinstance(view, dict) and view.get("status") == "completed":
+                    break
+                time.sleep(10)
+        if branch:
+            done = git("push", "-q", "origin", "--delete", branch, check=False)
+            if done.returncode and "remote ref does not exist" not in done.stderr:
+                say(f"couldn't delete {branch}: {done.stderr.strip()[-200:]}")
+
+    def heads(self, members: list[Member]) -> dict[int, str | None]:
+        found = {}
+        for m in members:
+            view = read_retrying(f"#{m.number}", lambda m=m: batch_pr(m.number))
+            found[m.number] = view.get("headRefOid") if view.get("state") == "OPEN" else None
+        return found
+
+    def reread(self, pr: int) -> dict:
+        return read_retrying(f"#{pr}", lambda: batch_pr(pr))
+
+    def merge(self, member: Member) -> str:
+        """The REST squash merge, pinned to the tested head; the merge commit's id."""
+        try:
+            out = run(
+                "gh", "api", "-X", "PUT", f"repos/{'/'.join(REPO)}/pulls/{member.number}/merge",
+                "-f", f"sha={member.head}", "-f", "merge_method=squash",
+                "-f", f"commit_title={member.title} (#{member.number})",
+            )  # fmt: skip
+            return json.loads(out)["sha"]
+        except NoAnswer:
+            # GitHub may have merged anyway: read the PR to know.
+            view = read_retrying(f"#{member.number}", lambda: pr_state(member.number))
+            commit = (view.get("mergeCommit") or {}).get("oid")
+            if view.get("state") == "MERGED" and commit:
+                return commit
+            raise Stop(f"#{member.number}: the merge gave no answer and the PR isn't merged") from None
+        except (json.JSONDecodeError, KeyError):
+            raise Stop(f"#{member.number}: the merge's answer had no commit id") from None
+
+    def landed(self, commit: str) -> tuple[str, str]:
+        have(commit)
+        parent = git("rev-parse", f"{commit}^").stdout.strip()
+        return parent, self.tree_of(commit)
+
+    def tree_of(self, commit: str) -> str:
+        have(commit)
+        return git("rev-parse", f"{commit}^{{tree}}").stdout.strip()
+
+    def contains(self, head: str, tip: str) -> bool:
+        have(head)
+        have(tip)
+        return git("merge-base", "--is-ancestor", tip, head, check=False).returncode == 0
+
+    def required_green(self, member: Member) -> bool:
+        checks = read_retrying(f"#{member.number}'s required checks", lambda: required_buckets(member.number))
+        buckets = {c.get("name"): c.get("bucket") for c in checks}
+        return all(buckets.get(name) in {"pass", "skipping"} for name in REQUIRED_FALLBACK)
+
+    def member_lanes(self, member: Member) -> dict[str, str]:
+        base = git("merge-base", "origin/main", member.head, check=False).stdout.strip()
+        try:
+            return lanes(run("bash", "scripts/changed-paths.sh", base, member.head, cwd=BATCH_WT)) if base else {}
+        except Stop:
+            return {}
+
+    def land_single(self, member: Member) -> None:
+        name = worktree_for(member.branch)
+        if name is None:
+            raise Stop(f"#{member.number} must land singly, but no worktree under .worktrees/ has {member.branch}")
+        land(name, False)
+
+    def close(self) -> None:
+        for branch in list(self.live):
+            self.drop(branch)
+        if BATCH_WT.is_dir():
+            git("worktree", "remove", "--force", str(BATCH_WT), check=False)
+
+
+@contextlib.contextmanager
+def batch_lock():
+    """One batch at a time (a full run is 23 jobs on a pool of 20)."""
+    BATCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with BATCH_LOCK.open("a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop("another batch holds state/batch.lock") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def run_batch(numbers: list[int], dry_run: bool) -> None:
+    """`--batch`: preflight, preconditions, the pairwise conflict check, then
+    `land_batch` with a receipt."""
+    with batch_lock():
+        problems = preflight_problems(
+            read_retrying("main's rules", lambda: gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/main"))
+        )
+        if problems:
+            raise Stop("batching refused: " + "; ".join(problems))
+        open_list = read_retrying("the open PRs", open_prs)
+        try:
+            seen = set(json.loads(WATCH_STATE.read_text()).get("seen") or [])
+        except FileNotFoundError:
+            seen = set()
+        views = {n: read_retrying(f"#{n}", lambda n=n: batch_pr(n)) for n in numbers}
+        refused = [
+            f"#{n} {reason}"
+            for n in numbers
+            for reason in batch_refusals(
+                views[n], open_list, seen, read_retrying(f"#{n}'s required checks", lambda n=n: required_buckets(n))
+            )
+        ]
+        if refused:
+            raise Stop("batch refused:\n  " + "\n  ".join(refused))
+        watch()
+        leftover = read_retrying(
+            "the dispatched CI runs",
+            lambda: gh_json(
+                "run", "list", "--repo", "/".join(REPO), "--workflow", "CI", "--event", "workflow_dispatch",
+                "--limit", "50", "--json", "headBranch,databaseId,status",
+            ),
+        )  # fmt: skip
+        busy = [
+            r for r in leftover if str(r.get("headBranch", "")).startswith("train/") and r.get("status") != "completed"
+        ]
+        if busy:
+            raise Stop(f"a combined run is still running ({busy[0]['headBranch']}, run {busy[0]['databaseId']})")
+        members = {
+            n: Member(n, views[n].get("title") or "", views[n]["headRefOid"], views[n]["headRefName"]) for n in numbers
+        }
+        git("fetch", "-q", "origin", "main")
+        base = git("rev-parse", "origin/main").stdout.strip()
+        for m in members.values():
+            have(m.head)
+        with_main, pairs = conflicts(base, {n: m.head for n, m in members.items()})
+        batch, single = plan_batch(numbers, with_main, pairs)
+        for n in with_main:
+            say(f"#{n} conflicts with main {base[:9]}; it lands singly")
+        for pair in pairs:
+            say(f"{' and '.join(f'#{n}' for n in sorted(pair))} conflict with each other")
+        say(
+            f"batch: {' '.join(f'#{n}' for n in batch) or 'none'}; singly: {' '.join(f'#{n}' for n in single) or 'none'}"
+        )
+        receipt = Receipt(
+            RECEIPTS / f"{datetime.now():%Y%m%d-%H%M%S}-{'-'.join(map(str, numbers))}.json",
+            {
+                "dry_run": dry_run,
+                "prs": [
+                    {"number": m.number, "title": m.title, "head": m.head, "branch": m.branch} for m in members.values()
+                ],
+                "batch": batch,
+                "single": single,
+            },
+        )
+        ops = GitHubBatch(dry_run)
+        try:
+            land_batch([members[n] for n in batch], [members[n] for n in single], ops, receipt)
+        except Stop as stop:
+            receipt.update(
+                stop=str(stop), outcome="stopped" if receipt.data["outcome"] == "running" else receipt.data["outcome"]
+            )
+            raise
+        finally:
+            ops.close()
+            receipt.update(finished=datetime.now().astimezone().isoformat(timespec="seconds"))
+        say(f"receipt {receipt.path}")
+
+
+def parse_args(argv: list[str]) -> tuple[list[str], bool, bool] | None:
+    """The worktrees, whether to ask CodeRabbit, and whether the first PR fixes main; None for usage."""
+    flags = {"--coderabbit", "--fixes-main"}
+    names = [arg for arg in argv if arg not in flags]
+    if not names or any(name.startswith("-") for name in names):
+        return None
+    return names, "--coderabbit" in argv, "--fixes-main" in argv
+
+
+def self_test() -> int:
+    """train.py's decision tests (tests/test_train.py, tests/test_slots.py), shipped in the package,
+    run against the installed package with this interpreter."""
+    here = Path(__file__).resolve().parent
+    tests = [str(here / "tests" / name) for name in ("test_train.py", "test_slots.py")]
+    env = {**os.environ, "PYTHONPATH": str(here.parent), "PYTHONDONTWRITEBYTECODE": "1"}
+    command = ("uvx", "--python", sys.executable, "--with", "pytest", "pytest", "-q", "-p", "no:cacheprovider", *tests)
+    return subprocess.run(command, cwd=here, env=env, check=False).returncode
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--test"]:
+        return self_test()
+    if argv and argv[0] == "--batch":
+        dry_run = "--dry-run" in argv
+        numbers = parse_batch([a for a in argv[1:] if a != "--dry-run"])
+        if numbers is None:
+            print(__doc__, file=sys.stderr)
+            return 2
+        try:
+            run_batch(numbers, dry_run)
+        except Stop as stop:
+            say(f"STOP: {stop}")
+            return 1
+        say("done")
+        return 0
+    parsed = parse_args(argv)
+    if parsed is None:
+        print(__doc__, file=sys.stderr)
+        return 2
+    names, ask, fixes_main = parsed
+    try:
+        for index, name in enumerate(names):
+            land(name, ask, fixes_main and index == 0)
+    except Stop as stop:
+        say(f"STOP: {stop}")
+        return 1
+    say("done")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
