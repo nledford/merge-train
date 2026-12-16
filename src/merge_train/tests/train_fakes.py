@@ -502,6 +502,8 @@ class FakeGitHub:
         """`PUT /pulls/{n}/merge`, pinned: GitHub refuses when the head moved off `sha`."""
         pr = self.prs[number]
         sha, title = self.field(rest, "sha"), self.field(rest, "commit_title") or ""
+        if self.field(rest, "merge_method") != "squash":
+            return subprocess.CompletedProcess(("gh",), 1, "", "Merge commits are not allowed on this repository.")
         if pr.state != "OPEN" or sha != self.head(pr):
             return subprocess.CompletedProcess(
                 ("gh",), 1, "", "Head branch was modified. Review and try the merge again."

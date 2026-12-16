@@ -657,7 +657,7 @@ def judge_jobs(
     )
 
     def excused(job: dict) -> bool:
-        prefixes = CI_SHARDS.get(job.get("name") or "", ())
+        prefixes = CI_SHARDS.get(job.get("name"), ())
         return any(name.startswith(prefix) for name in dropped for prefix in prefixes)
 
     attempt = max((j.get("run_attempt") or 0 for j in jobs), default=0)

@@ -1149,3 +1149,20 @@ def test_a_required_ci_check_with_no_feeders_entry_waits_until_it_is_listed(monk
     required = frozenset({"Lint", "Tests", "Pull request title"})
     assert judge_jobs([_job("Lint")], required).ci is MainCI.PENDING
     assert judge_jobs([_job("Lint"), _job("Tests")], required).ci is MainCI.GREEN
+
+
+def test_a_failed_required_job_with_no_shards_isnt_excused_by_another_jobs_drop() -> None:
+    """Only a check's own shards excuse its failure; a check with none
+    (Check (ubuntu-latest)) fails red even while a shard elsewhere was dropped."""
+    jobs = _green_run(
+        _job("Check (ubuntu-latest)", conclusion="failure"), _dropped("Mutation testing (shard 1 of 2)", 9)
+    )
+    assert judge_jobs(jobs, REQUIRED_FALLBACK, {9}, NOW, True).ci is MainCI.RED
+
+
+def test_a_nameless_failed_job_is_an_optional_failure_even_beside_an_ignored_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(train, "IGNORED_JOBS", ("X",))
+    jobs = [*_green_run(), {"status": "completed", "conclusion": "failure"}]
+    assert judge_jobs(jobs, REQUIRED_FALLBACK).optional_failures == ("?",)
