@@ -45,6 +45,26 @@ _CHOSEN = os.environ.get("MERGE_TRAIN_TEST_CONFIG")
 os.environ["TRAIN_CONFIG"] = str(Path(_CHOSEN).expanduser().resolve()) if _CHOSEN else _suite_config()
 os.environ.pop("TRAIN_STATE_DIR", None)
 
+# Opts in to the tests marked `isolation`: the Justfile's `test` and
+# `test-integration` set it (CI runs those); the shipped self-test and
+# mutmut's runs don't, and skip them.
+ISOLATION = "MERGE_TRAIN_ISOLATION"
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", f"isolation: runs the whole suite again, nested; only with {ISOLATION}=1")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """The `isolation` tests double the suite's time, so they run only when asked."""
+    if os.environ.get(ISOLATION) == "1":
+        return
+    skip = pytest.mark.skip(reason=f"runs the whole suite again; set {ISOLATION}=1 (`just test` does)")
+    for item in items:
+        if item.get_closest_marker("isolation"):
+            item.add_marker(skip)
+
+
 # A test's own identity for the commits it makes, whatever the machine's git config.
 GIT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Test",

@@ -43,6 +43,7 @@ def snapshot(folder: Path) -> dict[str, tuple[str, int, int]]:
     }
 
 
+@pytest.mark.isolation
 def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
     """The whole suite, run against a configuration whose root is a real
     checkout with an origin holding `train/x` (the branch the drop test
