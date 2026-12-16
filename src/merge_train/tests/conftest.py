@@ -4,16 +4,29 @@ The train reads merge-train.toml when it is imported, so the configuration is
 chosen here, before any test module imports it: tests/merge-train.toml, or the
 file `MERGE_TRAIN_TEST_CONFIG` names (to run the suite against a project's own
 configuration). The user's TRAIN_CONFIG and TRAIN_STATE_DIR never leak in.
+
+Whichever file it is, its values are checked but its folders are never
+used: each test moves the configured root, worktrees and state dir into a
+folder of its own (`_configured_folders_in_tmp`), since a project's root is
+a real checkout and a git call there would act on it.
 """
 
 import atexit
+import dataclasses
+import importlib
 import os
+import pkgutil
 import shutil
-import sys
 import tempfile
+from collections.abc import Mapping
+from functools import cache
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+
+import merge_train
+from merge_train import config
 
 
 def _suite_config() -> str:
@@ -60,8 +73,85 @@ def _clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
 
 
+@cache
+def _configured() -> config.Config:
+    """The suite's configuration as its file has it."""
+    return _LOAD()
+
+
+_LOAD = config.load
+_PACKAGE = Path(merge_train.__file__).resolve().parent
+
+
 @pytest.fixture(autouse=True)
-def _train_log_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keeps tests' progress lines out of the configured `state/train.log`."""
-    if "merge_train.train" in sys.modules:
-        monkeypatch.setattr(sys.modules["merge_train.train"], "TRAIN_LOG", tmp_path / "train.log")
+def _configured_folders_in_tmp(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The configured root, worktrees and state dir, moved into a folder of
+    this test's own, whatever file the suite reads: every package constant
+    under them (`train.ROOT`, `BATCH_WT`, `verify.OUT`...) and every
+    configuration loaded from that file. A git call that falls back to the
+    train's checkout then finds no repository, and state lands in the test's
+    folder; with a project's own file (`MERGE_TRAIN_TEST_CONFIG`), the drop
+    test once deleted a branch of that project."""
+    configured = _configured()
+    fresh = tmp_path_factory.mktemp("configured")
+    root = fresh / "root"
+    root.mkdir()
+
+    def place(folder: Path, name: str) -> Path:
+        # Under the root, a folder keeps its place in the fresh root.
+        return root / folder.relative_to(configured.root) if folder.is_relative_to(configured.root) else fresh / name
+
+    moves = sorted(
+        [
+            (configured.root, root),
+            (configured.worktrees, place(configured.worktrees, "worktrees")),
+            (configured.state_dir, place(configured.state_dir, "state")),
+        ],
+        key=lambda move: len(move[0].parts),
+        reverse=True,
+    )
+
+    def moved(path: Path) -> Path:
+        for old, new in moves:
+            if path.is_relative_to(old):
+                return new / path.relative_to(old)
+        return path
+
+    def rerooted(loaded: config.Config) -> config.Config:
+        return dataclasses.replace(
+            loaded,
+            root=moved(loaded.root),
+            worktrees=moved(loaded.worktrees),
+            state_dir=moved(loaded.state_dir),
+            second_brief=loaded.second_brief and moved(loaded.second_brief),
+        )
+
+    def load(env: Mapping[str, str] | None = None, cwd: Path | None = None) -> config.Config:
+        loaded = _LOAD(env, cwd)
+        return rerooted(loaded) if loaded.source == configured.source else loaded
+
+    monkeypatch.setattr(config, "load", load)
+    for module in _package_modules():
+        for name, value in vars(module).items():
+            # The package's own files stay put, should the root hold them.
+            if isinstance(value, Path) and not value.is_relative_to(_PACKAGE) and moved(value) != value:
+                monkeypatch.setattr(module, name, moved(value))
+            elif isinstance(value, config.Config) and value.source == configured.source:
+                monkeypatch.setattr(module, name, rerooted(value))
+
+
+def _package_modules() -> list[ModuleType]:
+    """Every module of the package but its tests and entry point, imported."""
+    return [
+        importlib.import_module(f"merge_train.{info.name}")
+        for info in pkgutil.iter_modules(merge_train.__path__)
+        if info.name not in {"tests", "__main__"}
+    ]
+
+
+@pytest.fixture
+def configured() -> config.Config:
+    """The suite's configuration with the folders its file names, for a test
+    that reads, and never writes, a project's own files there; every other
+    test sees fresh ones."""
+    return _configured()

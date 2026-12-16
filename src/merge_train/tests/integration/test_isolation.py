@@ -10,7 +10,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from merge_train import cli, config, cr_wait, open_pr, train, verify
+from merge_train.config import Config
+
 TESTS = Path(__file__).resolve().parents[1]
+PACKAGE = Path(train.__file__).resolve().parent
 SELF = "test_the_suite_leaves_the_configured_checkout_alone"
 
 
@@ -63,3 +67,23 @@ def test_the_suite_leaves_the_configured_checkout_alone(tmp_path: Path) -> None:
     assert git(origin, "for-each-ref", "--format=%(refname)", "refs/heads/train/x") == "refs/heads/train/x"
     assert (snapshot(origin), snapshot(checkout)) == before
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-2000:]
+
+
+def test_no_folder_the_package_uses_is_a_configured_one(configured: Config) -> None:
+    """Each module's folders (the checkout `train.git` falls back to, the
+    worktrees, the state files, verify's reports) and every configuration
+    loaded from the suite's file, the command line's included, lie outside
+    the folders that file names; the root the train sees exists, so a git
+    call there fails as git does, finding no repository."""
+    used = [
+        (f"{module.__name__}.{name}", value)
+        for module in (train, verify, open_pr, cr_wait, cli)
+        for name, value in vars(module).items()
+        if isinstance(value, Path) and not value.is_relative_to(PACKAGE)
+    ]
+    loaded = {"config.load()": config.load(), "train": train.CONFIG, "verify": verify.CONFIG, "open_pr": open_pr.CONFIG}
+    for owner, folders in loaded.items():
+        used += [(f"{owner}.{field}", getattr(folders, field)) for field in ("root", "worktrees", "state_dir")]
+    named = (configured.root, configured.worktrees, configured.state_dir)
+    assert [owner for owner, path in used if any(path.is_relative_to(folder) for folder in named)] == []
+    assert train.ROOT.is_dir()
