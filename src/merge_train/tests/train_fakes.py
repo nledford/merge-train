@@ -327,6 +327,7 @@ class FakeGitHub:
     def run(self, args, **kwargs) -> subprocess.CompletedProcess:
         if not args or args[0] != "gh":
             return REAL_RUN(args, **kwargs)
+        self.check_repo(tuple(args), kwargs.get("env"))
         self.calls.append(tuple(args))
         answer = self.answer(tuple(args[1:]))
         if isinstance(answer, subprocess.CompletedProcess):
@@ -335,6 +336,20 @@ class FakeGitHub:
             return subprocess.CompletedProcess(args, 1, "", "fake gh: not found")
         out = answer if isinstance(answer, str) else json.dumps(answer)
         return subprocess.CompletedProcess(args, 0, out, "")
+
+    def check_repo(self, args: tuple[str, ...], env: dict[str, str] | None) -> None:
+        """A gh command names its repository by `--repo`, else GH_REPO, else
+        the working directory's remote, which may be any repository: refuse a
+        repo-scoped call that doesn't name the configured one either way.
+        `gh api` names it in its path or its GraphQL variables instead."""
+        if args[1] == "api":
+            path = next((a for a in args[2:] if a.startswith("repos/")), "")
+            assert not path or path.startswith(f"repos/{train.CONFIG.repo}/"), f"gh api on another repo: {args}"
+            owner, name = self.field(args, "owner"), self.field(args, "name")
+            assert owner is None or (owner, name) == train.REPO, f"GraphQL on another repo: {args}"
+            return
+        repo = self.flag(args, "--repo") or (env or {}).get("GH_REPO")
+        assert repo == train.CONFIG.repo, f"gh {' '.join(args[1:3])} names repo {repo!r}, not {train.CONFIG.repo}"
 
     def flag(self, args: Sequence[str], name: str) -> str | None:
         return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
