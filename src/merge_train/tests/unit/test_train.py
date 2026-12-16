@@ -498,7 +498,11 @@ def test_the_fallback_list_matches_development_md() -> None:
     whose root is a Ladderback checkout (MERGE_TRAIN_TEST_CONFIG)."""
     path = train.ROOT / "docs" / "design" / "development.md"
     if not path.is_file():
-        pytest.skip(f"no Ladderback checkout at {train.ROOT}: development.md's list can't be compared")
+        pytest.skip(
+            f"no Ladderback checkout at {train.ROOT}: a check of Ladderback's own docs, which only a run with "
+            "MERGE_TRAIN_TEST_CONFIG naming Ladderback's merge-train.toml can make; the suite's own "
+            "configuration has no checkout, by design"
+        )
     doc = path.read_text()
     section = doc.split("**Required check names.**", 1)[1].split("Renaming one", 1)[0]
     listed = {line.strip()[3:-1] for line in section.splitlines() if line.strip().startswith("- `")}
