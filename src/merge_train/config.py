@@ -96,7 +96,8 @@ def load(env: Mapping[str, str] | None = None, cwd: Path | None = None) -> Confi
     env = os.environ if env is None else env
     path = find(env, Path.cwd() if cwd is None else cwd)
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        # The codec's name in any spelling is the same codec.
+        data = tomllib.loads(path.read_text(encoding="utf-8"))  # pragma: no mutate
     except FileNotFoundError:
         raise ConfigError(
             f"no {FILE_NAME} at {path}: set TRAIN_CONFIG, put one in $TRAIN_STATE_DIR, "
@@ -145,12 +146,17 @@ class _Section:
             raise self.error(f"{self.where(key)} must be a whole number of at least {minimum}")
         return value
 
-    def texts(self, key: str, value: object = None, *, required: bool = False, names: bool = True) -> tuple[str, ...]:
-        """A list of non-empty strings: `names` (check names, prefixes) may
-        not repeat one; a command's arguments (`names=False`) may."""
-        value = self.take(key, None if required else []) if value is None else value
+    def texts(self, key: str, *, required: bool = False, names: bool = True) -> tuple[str, ...]:
+        """The key's list of non-empty strings; empty when absent unless `required`."""
+        value = self.take(key, None if required else [])
         if value is None:
             raise self.error(f"{self.where(key)} is required")
+        return self.check_texts(key, value, required=required, names=names)
+
+    def check_texts(self, key: str, value: object, *, required: bool = False, names: bool = True) -> tuple[str, ...]:
+        """`value`, read for `key`, as a list of non-empty strings: `names`
+        (check names, prefixes) may not repeat one; a command's arguments
+        (`names=False`) may, and a `required` one names at least one."""
         if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
             raise self.error(f"{self.where(key)} must be a list of non-empty strings")
         if names and len(set(value)) != len(value):
@@ -242,7 +248,7 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
     docs = gates.take("docs", [])
     if not isinstance(docs, list):
         raise gates.error("[gates] docs must be a list of commands")
-    docs_gates = tuple(gates.texts("docs", item, required=True, names=False) for item in docs)
+    docs_gates = tuple(gates.check_texts("docs", item, required=True, names=False) for item in docs)
     changed_paths = gates.texts("changed_paths", names=False)
     title = gates.texts("title", names=False)
     busy = gates.text("busy", "", empty=True)
@@ -302,7 +308,7 @@ def _feeders(ci: _Section, raw: object) -> dict[str, Feeders]:
         if not isinstance(table, dict) or set(table) - {"needs", "shards"}:
             raise ci.error(f"[ci.feeders.{check!r}] takes only `needs` and `shards`")
         found[check] = Feeders(
-            ci.texts(f"feeders.{check!r}.needs", table.get("needs", [])),
-            ci.texts(f"feeders.{check!r}.shards", table.get("shards", [])),
+            ci.check_texts(f"feeders.{check!r}.needs", table.get("needs", [])),
+            ci.check_texts(f"feeders.{check!r}.shards", table.get("shards", [])),
         )
     return found
