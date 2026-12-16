@@ -7,7 +7,8 @@ state; any other command, git above all, runs for real. Given a bare
 `origin`, it merges as GitHub would: a squash commit on the base branch,
 pinned to the head the train names. Nothing reaches the network: a `gh` it
 doesn't know fails the test, and the listener's `gh event listen` (a Popen)
-finds `gh` on PATH only as the stub in `stub_gh`, which exits at once.
+finds `gh` on PATH only as the integration tests' failing stub, or not at
+all, and the train then polls.
 """
 
 from __future__ import annotations
@@ -161,6 +162,7 @@ class FakeGitHub:
     ) -> None:
         self.attempts = attempts or [(green_run(), "success")]
         self.attempt = 0
+        self.main_sha = "a" * 40  # without an origin, the one main commit CI ran on
         self.main_ready_at = 0.0  # until then (the clock's seconds), main's run is still in progress
         self.annotations: dict[int, list[dict]] = {}
         self.annotations_read: list[int] = []
@@ -351,6 +353,21 @@ class FakeGitHub:
         repo = self.flag(args, "--repo") or (env or {}).get("GH_REPO")
         assert repo == train.CONFIG.repo, f"gh {' '.join(args[1:3])} names repo {repo!r}, not {train.CONFIG.repo}"
 
+    def on_main(self, commit: str | None) -> bool:
+        """Whether `commit` is on the base branch, so a push run of CI exists
+        for it: with an origin, any commit in the branch's history; without
+        one, `main_sha` alone."""
+        if self.origin is None:
+            return commit == self.main_sha
+        if not commit:
+            return False
+        done = REAL_RUN(
+            ("git", "merge-base", "--is-ancestor", commit, f"refs/heads/{train.MAIN}"),
+            cwd=self.origin,
+            capture_output=True,
+        )
+        return done.returncode == 0
+
     def flag(self, args: Sequence[str], name: str) -> str | None:
         return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
 
@@ -389,7 +406,9 @@ class FakeGitHub:
                 if self.flag(rest, "--event") == "workflow_dispatch":
                     branch = self.flag(rest, "--branch")
                     return [r for r in self.dispatched.values() if branch in {None, r["headBranch"]}]
-                if self.flag(rest, "--branch") != train.MAIN:
+                if self.flag(rest, "--workflow") != train.CONFIG.workflow:
+                    return []
+                if self.flag(rest, "--branch") != train.MAIN or not self.on_main(self.flag(rest, "--commit")):
                     return []
                 _, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]
                 status = "in_progress" if self.clock.monotonic() < self.main_ready_at else "completed"
@@ -404,7 +423,11 @@ class FakeGitHub:
             case ("run", "cancel", run_id, *_):
                 self.dispatched[int(run_id)]["status"] = "completed"
                 return ""
-            case ("workflow", "run", _, *rest):
+            case ("workflow", "run", workflow_file, *rest):
+                if workflow_file != train.CONFIG.workflow_file:
+                    return subprocess.CompletedProcess(
+                        ("gh",), 1, "", f"could not find any workflows named {workflow_file}"
+                    )
                 return self.dispatch(self.flag(rest, "--ref") or "")
             case ("pr", "view", branch, *_):
                 pr = next((p for p in self.prs.values() if p.branch == branch), None)
@@ -423,6 +446,8 @@ class FakeGitHub:
                 self.prs[int(number)].draft = False
                 return ""
             case ("pr", "merge", number, "--auto", "--squash"):
+                if self.prs[int(number)].draft:
+                    return subprocess.CompletedProcess(("gh",), 1, "", "Pull request is in draft state")
                 self.prs[int(number)].auto_merge = True
                 return ""
             case ("pr", "merge", number, "--disable-auto"):

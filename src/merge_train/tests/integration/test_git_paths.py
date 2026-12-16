@@ -101,7 +101,8 @@ def test_a_pr_behind_main_is_rebased_pushed_merged_and_checked_against_mains_tre
     assert world.log(moved) == ["feat: change a.txt (#7)"]
     assert world.files(merged) == ["a.txt", "f.txt", "m.txt"]
     assert "#7 merged; main holds the tested tree" in "\n".join(world.gh.said)
-    assert ("gh", "pr", "merge", "7", "--auto", "--squash") in world.gh.calls
+    ready, auto = ("gh", "pr", "ready", "7"), ("gh", "pr", "merge", "7", "--auto", "--squash")
+    assert world.gh.calls.index(ready) < world.gh.calls.index(auto)
     assert not wt.exists()
     assert (world.base / "bundles" / "feat_a.bundle").is_file()
     assert "feat/a" not in git(world.origin, "branch", "--format=%(refname:short)").split()
