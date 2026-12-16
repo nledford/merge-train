@@ -1,1 +1,1 @@
-"""merge-train: lands Ladderback pull requests one at a time or in batches."""
+"""merge-train: lands a GitHub repository's pull requests one at a time or in verified batches."""

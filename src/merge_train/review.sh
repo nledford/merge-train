@@ -4,13 +4,15 @@
 # The Claude adversarial review is a subagent the lead spawns beside this run;
 # all three reports are checked against the code before one fix brief.
 # usage: review.sh <worktree-path> <context-file> [base-sha]
-#   base defaults to the merge base with origin/main.
+#   base defaults to the merge base with origin/<base branch>.
 #   Reports land beside the context file: <ctx>.coderabbit.txt and <ctx>.second-review.md.
 #   CodeRabbit starts once an included review is free (cr_wait.py), so a run may wait.
 set -uo pipefail
-state=${TRAIN_STATE_DIR:-${TRAIN_ROOT:-/Users/nledford/Projects/rust/ladderback}/.worktrees/scratch}
+# `merge-train review` sets both from merge-train.toml.
+state=${TRAIN_STATE_DIR:?review: TRAIN_STATE_DIR unset; run it as merge-train review}
+main=${TRAIN_BASE_BRANCH:-main}
 wt=$(cd "$1" && pwd) ctx=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-base=${3:-$(git -C "$wt" merge-base HEAD origin/main)}
+base=${3:-$(git -C "$wt" merge-base HEAD "origin/$main")}
 [ -s "$ctx" ] || { echo "review: context file $ctx is empty or missing" >&2; exit 2; }
 if [ -n "$(git -C "$wt" status --porcelain)" ]; then
   echo "review: $wt has uncommitted changes; commit them first so both reviewers see the same head" >&2; exit 2

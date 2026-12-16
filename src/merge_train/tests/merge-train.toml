@@ -1,0 +1,79 @@
+# The test suite's configuration: Ladderback's values (the project the
+# train was built for), with a root that doesn't exist, so a test that
+# touches the real checkout or state fails loudly.
+
+[repository]
+owner = "nledford"
+name = "Ladderback"
+base_branch = "main"
+
+[paths]
+root = "/nonexistent/merge-train-tests"
+worktrees = ".worktrees"
+state_dir = ".worktrees/scratch"
+
+[slots]
+limit = 4
+
+[labels]
+parked = "parked"
+behavior = "behaviour"
+
+[reviewers]
+coderabbit = "coderabbitai"
+
+[ci]
+workflow = "CI"
+workflow_file = "ci.yml"
+# The ruleset's required checks as development.md §13.8 lists them.
+required = [
+  "Check (ubuntu-latest)",
+  "Check (macos-latest)",
+  "UI journeys (Chromium, axe-core, keyboard)",
+  "Release-build tests (no default features)",
+  "Mutation testing (changed code)",
+  "Red-first check",
+  "Pull request title",
+]
+red_first = "Red-first check"
+pr_only = ["Mutation testing (changed code)"]
+ignored_job_prefixes = ["Mutation testing (daily"]
+dispatch_only_job_prefixes = ["Mutation testing (full"]
+
+[ci.feeders."Check (ubuntu-latest)"]
+needs = ["Changed paths"]
+
+[ci.feeders."Check (macos-latest)"]
+needs = ["Changed paths"]
+
+[ci.feeders."Release-build tests (no default features)"]
+needs = ["Changed paths"]
+
+[ci.feeders."UI journeys (Chromium, axe-core, keyboard)"]
+needs = ["Changed paths"]
+shards = ["UI build", "UI journeys (Chromium "]
+
+[ci.feeders."Mutation testing (changed code)"]
+needs = ["Changed paths"]
+shards = ["Mutation testing (shard "]
+
+[ci.lanes]
+"UI journeys" = "ui"
+"UI build" = "ui"
+"Service managers" = "service"
+"Check (macos-latest)" = "macos"
+
+[gates]
+quick = ["just", "quick-ci"]
+docs = [
+  ["bash", "scripts/check-doc-paths.sh"],
+  ["just", "docs-site"],
+  ["node", "scripts/check-paragraph-length.ts"],
+  ["node", "scripts/check-american-spelling.ts"],
+  ["node", "scripts/decision-index.ts"],
+  ["node", "scripts/component-index.ts"],
+]
+changed_paths = ["bash", "scripts/changed-paths.sh"]
+title = ["just", "check-pr-title"]
+busy = 'just (quick-ci|test-ui|test-e2e|test-acceptance|mutants|lint|red-first|screenshot)|cargo mutants'
+target_env = "CARGO_TARGET_DIR"

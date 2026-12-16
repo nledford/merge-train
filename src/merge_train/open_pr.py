@@ -1,13 +1,15 @@
-"""Open a Ladderback PR as a draft, only when it fits the open-PR limit.
+"""Open a PR as a draft, only when it fits the open-PR limit.
 
 usage: open_pr.py --worktree W --body-file F [--milestone M] [--label L]...
 
-At most four open PRs count, every one but those labeled `parked`, and at
-most one parked group (one PR or one stack) is open (option C, 2026-12-10).
-This refuses a PR that wouldn't fit, naming the PRs in the way. Otherwise it
-checks the head commit's subject with `just check-pr-title`, pushes the
-branch (stopping when the push bypassed a rule), and opens the PR as a draft
-titled with that subject. W is a worktree name under .worktrees/ or a path.
+At most `[slots] limit` open PRs count, every one but those labeled parked
+(`[labels] parked`), and at most one parked group (one PR or one stack) is
+open (option C, 2026-12-10). This refuses a PR that wouldn't fit, naming the
+PRs in the way. Otherwise it checks the title with `[gates] title` when one
+is configured, pushes the branch (stopping when the push bypassed a rule),
+and opens the PR as a draft titled with the head commit's subject unless the
+body or --title names one. W is a worktree name under the worktrees folder
+(`[paths] worktrees`) or a path.
 
 Each line starts "open_pr: ". Exit 0 when the PR is open, 1 when a step
 failed, 2 on bad arguments or no free slot.
@@ -21,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from merge_train.train import ROOT, open_prs, refusal
+from merge_train.train import CONFIG, MAIN, WORKTREES, open_prs, refusal
 
 
 def say(text: str) -> None:
@@ -35,7 +37,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--worktree", required=True)
     parser.add_argument("--body-file", required=True, type=Path)
     parser.add_argument("--milestone")
-    parser.add_argument("--base", help="the branch a stacked PR sits on (default: main)")
+    parser.add_argument("--base", help=f"the branch a stacked PR sits on (default: {MAIN})")
     parser.add_argument("--title", help="the PR title (default: the head commit's subject)")
     parser.add_argument("--label", action="append", default=[])
     return parser.parse_args(argv)
@@ -43,7 +45,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def worktree(name: str) -> Path:
     path = Path(name)
-    return path if path.is_absolute() else ROOT / ".worktrees" / name
+    return path if path.is_absolute() else WORKTREES / name
 
 
 def git(wt: Path, *args: str) -> str:
@@ -61,7 +63,7 @@ def new_pr(title: str, body: str, branch: str, labels: list[str]) -> dict:
         "title": title,
         "body": body,
         "isDraft": True,
-        "baseRefName": "main",
+        "baseRefName": MAIN,
         "headRefName": branch,
         "labels": [{"name": label} for label in labels],
     }
@@ -103,12 +105,13 @@ def main(argv: list[str]) -> int:
         say(f"refused: {reason}")
         return 2
 
-    checked = subprocess.run(
-        ("just", "check-pr-title", title), cwd=wt, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL
-    )
-    if checked.returncode:
-        say(f"title refused: {(checked.stdout + checked.stderr).strip()[-600:]}")
-        return 1
+    if CONFIG.title_check:
+        checked = subprocess.run(
+            (*CONFIG.title_check, title), cwd=wt, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL
+        )
+        if checked.returncode:
+            say(f"title refused: {(checked.stdout + checked.stderr).strip()[-600:]}")
+            return 1
 
     pushed = subprocess.run(
         ("git", "-C", str(wt), "push", "-u", "origin", "HEAD"),

@@ -1,6 +1,7 @@
 """The `merge-train` command: one subcommand per former script.
 
-    merge-train run ARGS...            was  train.py ARGS...  (worktrees, --batch [--dry-run], --test)
+    merge-train run ARGS...            was  train.py ARGS...  (worktrees, --batch [--dry-run])
+    merge-train run --test             the shipped test suite, against the installed package
     merge-train open-pr ARGS...        was  open_pr.py ARGS...
     merge-train verify ARGS...         was  verify.py ARGS...
     merge-train cr-wait ARGS...        was  cr_wait.py ARGS...
@@ -8,19 +9,40 @@
     merge-train second-review ARGS...  was  second-review.sh ARGS...
 
 Each subcommand passes its arguments through unchanged, so `merge-train run --help`
-prints train.py's usage and exits 2, as `train.py --help` did.
+prints train.py's usage and exits 2, as `train.py --help` did. Every subcommand
+but cr-wait, second-review and `run --test` reads merge-train.toml first: from
+$TRAIN_CONFIG, else $TRAIN_STATE_DIR/merge-train.toml, else ./merge-train.toml.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
 
+from merge_train.config import ConfigError
+
+HERE = Path(__file__).resolve().parent
+
+
+def self_test() -> int:
+    """The shipped tests (unit, integration and features), run against the
+    installed package with this interpreter. They read their own
+    configuration (tests/merge-train.toml), never the user's."""
+    env = {**os.environ, "PYTHONPATH": str(HERE.parent), "PYTHONDONTWRITEBYTECODE": "1"}
+    command = (
+        *("uvx", "--python", sys.executable, "--with", "pytest", "--with", "pytest-bdd", "pytest"),
+        *("-q", "-p", "no:cacheprovider", str(HERE / "tests")),
+    )
+    return subprocess.run(command, cwd=HERE, env=env, check=False).returncode
+
 
 def _run(argv: list[str]) -> int:
+    if argv == ["--test"]:
+        return self_test()
     from merge_train import train
 
     return train.main(argv)
@@ -44,9 +66,18 @@ def _cr_wait(argv: list[str]) -> int:
     return cr_wait.main(["cr_wait.py", *argv])
 
 
-def _script(name: str) -> Callable[[list[str]], int]:
+def _script(name: str, configured: bool = False) -> Callable[[list[str]], int]:
+    """A packaged shell script; a `configured` one gets the state dir and the
+    base branch from merge-train.toml as TRAIN_STATE_DIR and TRAIN_BASE_BRANCH."""
+
     def run(argv: list[str]) -> int:
-        return subprocess.run(("bash", str(Path(__file__).resolve().parent / name), *argv), check=False).returncode
+        env = dict(os.environ)
+        if configured:
+            from merge_train import config
+
+            loaded = config.load()
+            env |= {"TRAIN_STATE_DIR": str(loaded.state_dir), "TRAIN_BASE_BRANCH": loaded.base_branch}
+        return subprocess.run(("bash", str(HERE / name), *argv), env=env, check=False).returncode
 
     return run
 
@@ -56,7 +87,7 @@ COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "open-pr": _open_pr,
     "verify": _verify,
     "cr-wait": _cr_wait,
-    "review": _script("review.sh"),
+    "review": _script("review.sh", configured=True),
     "second-review": _script("second-review.sh"),
 }
 
@@ -73,7 +104,11 @@ def main(argv: list[str] | None = None) -> int:
     if command is None:
         print(f"merge-train: unknown subcommand {args[0]!r}\n{__doc__}", file=sys.stderr)
         return 2
-    return command(args[1:])
+    try:
+        return command(args[1:])
+    except ConfigError as error:
+        print(f"merge-train: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

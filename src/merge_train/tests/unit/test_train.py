@@ -514,8 +514,13 @@ def test_required_names_come_from_the_rules_api_answer() -> None:
 
 
 def test_the_fallback_list_matches_development_md() -> None:
-    """§13.8 lists the ruleset's required checks; the fallback is that list."""
-    doc = (train.ROOT / "docs" / "design" / "development.md").read_text()
+    """Ladderback's development.md §13.8 lists the ruleset's required checks;
+    the configured fallback is that list. Runs only against a configuration
+    whose root is a Ladderback checkout (MERGE_TRAIN_TEST_CONFIG)."""
+    path = train.ROOT / "docs" / "design" / "development.md"
+    if not path.is_file():
+        pytest.skip(f"no Ladderback checkout at {train.ROOT}: development.md's list can't be compared")
+    doc = path.read_text()
     section = doc.split("**Required check names.**", 1)[1].split("Renaming one", 1)[0]
     listed = {line.strip()[3:-1] for line in section.splitlines() if line.strip().startswith("- `")}
     assert listed == REQUIRED_FALLBACK

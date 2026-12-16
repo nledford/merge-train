@@ -1,4 +1,4 @@
-"""Verify a Ladderback branch after an agent built it (memory 341).
+"""Verify a branch after an agent built it (memory 341).
 
 usage: verify.py WORKTREE [--last SUBJECT] [--base REF] [--only STEPS] [--skip STEPS]
                  [--acceptance RE] [--e2e RE] [--ui ENGINE:RE] [--keep-going]
@@ -12,7 +12,9 @@ at a time and stops at the first failure:
   .rs files changed) → acceptance/e2e/ui scenarios (when asked) → quick-ci
 
 Each line starts "verify: "; "verify: STOP" means a check failed. The report
-for the PR body is written to .worktrees/scratch/verify/<worktree>.md.
+for the PR body is written to <state dir>/verify/<worktree>.md. The steps run
+Ladderback's recipes (a Rust workspace's); making them configurable is
+tracked in the plugin issues.
 Exit 0 when every step passed, 1 on a failure, 2 on bad arguments.
 """
 
@@ -29,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from merge_train.train import ROOT, SCRATCH, heavy_lock, wait_idle
+from merge_train.train import CONFIG, ORIGIN_MAIN, ROOT, SCRATCH, WORKTREES, heavy_lock, wait_idle
 
 OUT = SCRATCH / "verify"
 STEPS = ("guard", "lint", "red-first", "mutants", "acceptance", "e2e", "ui", "quick-ci")
@@ -259,10 +261,11 @@ class Run:
 
 
 def worktree_env(wt: Path, inherited: Mapping[str, str]) -> dict[str, str]:
-    """The environment for a worktree's builds: its own target, whatever the
-    calling shell exported. A target shared between worktrees lets Cargo reuse
-    another branch's `api` by mtime (rca-mbx.md, 2026-12-08)."""
-    return {**inherited, "CARGO_TARGET_DIR": str(wt / "target")}
+    """The environment for a worktree's builds: its own target (`[gates]
+    target_env`), whatever the calling shell exported. A target shared
+    between worktrees lets Cargo reuse another branch's `api` by mtime
+    (2026-12-08)."""
+    return {**inherited, CONFIG.target_env: str(wt / "target")} if CONFIG.target_env else dict(inherited)
 
 
 def recipe(run: Run, step: str, *args: str) -> str:
@@ -308,14 +311,18 @@ def guard(run: Run, last: str | None, ui: str | None) -> None:
     behind = int(git(run.wt, "rev-list", "--count", f"HEAD..{run.base}"))
     if behind:
         merge_base = git(run.wt, "merge-base", "HEAD", run.base)
-        out = subprocess.run(
-            ("bash", "scripts/changed-paths.sh", merge_base, run.base),
-            cwd=run.wt,
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-        ).stdout
+        out = (
+            subprocess.run(
+                (*CONFIG.changed_paths, merge_base, run.base),
+                cwd=run.wt,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            ).stdout
+            if CONFIG.changed_paths
+            else ""
+        )
         kind = "docs only" if "docs-only=true" in out else "code too: rebase before trusting this run"
         run.note("base", f"{behind} commit(s) behind {run.base} ({kind})")
     if ui_warning:
@@ -335,7 +342,7 @@ def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="verify.py")
     p.add_argument("worktree")
     p.add_argument("--last", help="the commit subject the brief's checkpoint names")
-    p.add_argument("--base", default="origin/main")
+    p.add_argument("--base", default=ORIGIN_MAIN)
     p.add_argument("--only", help="comma-separated steps to run")
     p.add_argument("--skip", default="", help="comma-separated steps to leave out")
     p.add_argument("--acceptance")
@@ -346,7 +353,7 @@ def main(argv: list[str]) -> int:
 
     wt = Path(a.worktree)
     if not wt.is_absolute():
-        wt = ROOT / ".worktrees" / wt
+        wt = WORKTREES / wt
     if not (wt / ".git").exists():
         print(f"verify: no worktree at {wt}", file=sys.stderr)
         return 2

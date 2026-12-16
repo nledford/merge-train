@@ -1,11 +1,14 @@
-"""Land Ladderback PRs one at a time (memories 276, 320, 327).
+"""Land a repository's PRs one at a time (memories 276, 320, 327).
 
 usage: train.py [--coderabbit] [--fixes-main] WORKTREE [WORKTREE ...]      e.g. train.py q-2063t q-2052
        train.py --batch [--dry-run] PR [PR [PR]]                           e.g. train.py --batch 2401 2402
-       train.py --test                                                     its decision tests
+       train.py --test                                                     the shipped test suite
 
-For each worktree: find its open PR from the branch, rebase onto origin/main,
-run `just quick-ci` under the heavy-check lock, push with a lease on GitHub's
+The repository, its checkout, its required checks and its local gate come
+from merge-train.toml (merge_train/config.py; examples/merge-train.toml).
+For each worktree: find its open PR from the branch, rebase onto the base
+branch, run the local gate (`[gates] quick`, e.g. `just quick-ci`)
+under the heavy-check lock, push with a lease on GitHub's
 head, mark ready, turn on auto-merge, wait for the merge, then check main
 holds the tested tree. With `--coderabbit` it first asks CodeRabbit to review
 the tested head and waits for its verdict (one free PR review an hour, so
@@ -87,9 +90,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
 
-ROOT = Path(os.environ.get("TRAIN_ROOT", "/Users/nledford/Projects/rust/ladderback"))
-SCRATCH = Path(os.environ.get("TRAIN_STATE_DIR", ROOT / ".worktrees" / "scratch"))
-REPO = ("nledford", "Ladderback")
+from merge_train import config
+
+CONFIG = config.load()
+ROOT = CONFIG.root
+WORKTREES = CONFIG.worktrees
+SCRATCH = CONFIG.state_dir
+REPO = (CONFIG.owner, CONFIG.name)
+MAIN = CONFIG.base_branch
+ORIGIN_MAIN = f"origin/{MAIN}"
 MERGE_DEADLINE_S = 2 * 3600
 REVIEW_DEADLINE_S = 45 * 60
 REVIEW_POLL_S = 90
@@ -98,7 +107,7 @@ RATE_LIMIT_RETRIES = 2
 HEAVY_LOCK = SCRATCH / "heavy.lock"
 GH_TIMEOUT_S: float = 120
 TRAIN_LOG = SCRATCH / "state" / "train.log"
-CODERABBIT = "coderabbitai"
+CODERABBIT = CONFIG.coderabbit
 # CodeRabbit's summary comment names the commit it last assessed, and says when
 # that review left nothing actionable (#2072's summary, 2026-12-06).
 ASSESSED = re.compile(r'<!-- change_assessment_commit:"([0-9a-f]{40})" -->')
@@ -113,7 +122,8 @@ EVENTS = ",".join(
     f"com.github.pull_request.{e}.v1"
     for e in ("state.changed", "head.changed", "check_suite.status.changed", "review.submitted")
 )
-BUSY = re.compile(r"just (quick-ci|test-ui|test-e2e|test-acceptance|mutants|lint|red-first|screenshot)|cargo mutants")
+# Another heavy check running, which the local gate waits out; none when empty.
+BUSY = CONFIG.busy
 
 
 class Stop(Exception):
@@ -341,20 +351,12 @@ def heavy_lock(who: str, tell=None):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-# CI's docs-only job, step for step (.github/workflows/ci.yml); `just docs-site`
-# is its three mdBook lines.
-DOCS_CHECKS = (
-    ("bash", "scripts/check-doc-paths.sh"),
-    ("just", "docs-site"),
-    ("node", "scripts/check-paragraph-length.ts"),
-    ("node", "scripts/check-american-spelling.ts"),
-    ("node", "scripts/decision-index.ts"),
-    ("node", "scripts/component-index.ts"),
-)
+# What CI runs on a docs-only change, step for step.
+DOCS_CHECKS = CONFIG.docs_gates
 MAIN_DEADLINE_S = 90 * 60
 BUNDLES = SCRATCH / "bundles"
-SLOT_LIMIT = 4
-PARKED = "parked"
+SLOT_LIMIT = CONFIG.slot_limit
+PARKED = CONFIG.parked_label
 STACKED_ON = re.compile(r"stacked on #(\d+)", re.IGNORECASE)
 WATCH_STATE = SCRATCH / "state" / "seen-reviews.json"
 WATCH_EVERY_S = 60
@@ -372,19 +374,9 @@ class Wait(enum.Enum):
     REVIEW_FINDINGS = "a review on the tested head has findings"
 
 
-# The ruleset's required checks as development.md §13.8 lists them: the
+# The ruleset's required checks as the configuration lists them: the
 # fallback when GitHub's rules API gives no answer.
-REQUIRED_FALLBACK = frozenset(
-    {
-        "Check (ubuntu-latest)",
-        "Check (macos-latest)",
-        "UI journeys (Chromium, axe-core, keyboard)",
-        "Release-build tests (no default features)",
-        "Mutation testing (changed code)",
-        "Red-first check",
-        "Pull request title",
-    }
-)
+REQUIRED_FALLBACK = CONFIG.required_checks
 # Conclusions that fail a PR. CANCELLED is left out: a rerun cancels the attempt it replaces.
 FAILED_RUN = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 FAILED_STATUS = {"FAILURE", "ERROR"}
@@ -527,20 +519,17 @@ def judge_main(runs: list[dict]) -> MainCI:
     return MainCI.RED
 
 
-DAILY_MUTANTS = "Mutation testing (daily"
-# The required checks ci.yml's own jobs report, each with the start of the
-# names of the jobs it needs (`needs:` in ci.yml). A job that `needs` others
-# is listed only once they finish, so an aggregate with its shards still
-# running isn't in the jobs list yet; its feeders gate in its place. The names
-# are pinned by the ruleset (§13.8), so they don't drift. The other required
-# checks (red-first, the title) are other workflows' and never in a CI run.
-CI_FEEDERS: dict[str, tuple[str, ...]] = {
-    "Check (ubuntu-latest)": ("Changed paths",),
-    "Check (macos-latest)": ("Changed paths",),
-    "Release-build tests (no default features)": ("Changed paths",),
-    "UI journeys (Chromium, axe-core, keyboard)": ("Changed paths", "UI build", "UI journeys (Chromium "),
-    "Mutation testing (changed code)": ("Changed paths", "Mutation testing (shard "),
-}
+# Failed jobs never reported as optional failures (a scheduled job sharing the workflow).
+IGNORED_JOBS = CONFIG.ignored_job_prefixes
+# The required checks the CI workflow's own jobs report, each with the start
+# of the names of the jobs it needs (`needs:` in the workflow). A job that
+# `needs` others is listed only once they finish, so an aggregate with its
+# shards still running isn't in the jobs list yet; its feeders gate in its
+# place. The names are pinned by the ruleset, so they don't drift. Other
+# required checks (red-first, the title) are other workflows' and never in a
+# CI run. `CI_SHARDS` are the feeders whose drop excuses the aggregate's failure.
+CI_FEEDERS: dict[str, tuple[str, ...]] = {check: f.needs + f.shards for check, f in CONFIG.feeders.items()}
+CI_SHARDS: dict[str, tuple[str, ...]] = {check: f.shards for check, f in CONFIG.feeders.items()}
 # Part of the annotation GitHub puts on a job it canceled unstarted, for want
 # of a runner (scripts/rerun-never-started.ts's NOT_ACQUIRED).
 NOT_ACQUIRED = "not acquired by Runner"
@@ -559,7 +548,7 @@ OPTIONAL_FAILURES = SCRATCH / "state" / "main-optional-failures.log"
 
 
 def parse_required(rules: object) -> frozenset[str]:
-    """The required check names in `GET /repos/{o}/{r}/rules/branches/main`'s
+    """The required check names in `GET /repos/{o}/{r}/rules/branches/{base}`'s
     answer; empty when it holds none or isn't a list of rules."""
     names: set[str] = set()
     for rule in rules if isinstance(rules, list) else []:
@@ -650,13 +639,13 @@ def judge_jobs(
         j.get("name") or "?"
         for j in jobs
         if not gates(j.get("name") or "", required)
-        and not (j.get("name") or "").startswith(DAILY_MUTANTS)
+        and not (j.get("name") or "").startswith(IGNORED_JOBS)
         and (j.get("conclusion") or "").lower() in FAILED_JOB
     )
 
     def excused(job: dict) -> bool:
-        prefixes = CI_FEEDERS.get(job.get("name") or "", ())
-        return any(name.startswith(prefix) for name in dropped for prefix in prefixes[1:])
+        prefixes = CI_SHARDS.get(job.get("name") or "", ())
+        return any(name.startswith(prefix) for name in dropped for prefix in prefixes)
 
     attempt = max((j.get("run_attempt") or 0 for j in jobs), default=0)
     failing = [j for j in gating if (j.get("conclusion") or "").lower() in FAILED_JOB]
@@ -927,7 +916,7 @@ def remote_head(wt: Path, branch: str) -> str:
 
 
 def wait_idle() -> None:
-    while subprocess.run(("pgrep", "-f", BUSY.pattern), capture_output=True, check=False).returncode == 0:
+    while BUSY and subprocess.run(("pgrep", "-f", BUSY), capture_output=True, check=False).returncode == 0:
         time.sleep(30)
 
 
@@ -946,7 +935,7 @@ def quick_ci_locked(wt: Path, pr: int | str, log_path: Path) -> None:
     wait_idle()
     with log_path.open("w") as log:
         code = subprocess.run(
-            ("just", "quick-ci"),
+            CONFIG.quick_gate,
             cwd=wt,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -955,10 +944,25 @@ def quick_ci_locked(wt: Path, pr: int | str, log_path: Path) -> None:
         ).returncode
     text = log_path.read_text(errors="replace")
     if code == 0:
-        say(f"{tag(pr)} quick-ci: {summary(text)}")
+        say(f"{tag(pr)} {GATE}: {summary(text)}")
         return
     failures = [line for line in text.splitlines() if re.search(r"error(\[|:)|FAIL \[|failed", line)][:8]
-    raise Stop(f"{tag(pr)} quick-ci failed (log {log_path}):\n  " + "\n  ".join(failures))
+    raise Stop(f"{tag(pr)} {GATE} failed (log {log_path}):\n  " + "\n  ".join(failures))
+
+
+# The local gate's name in progress lines: its last word (`quick-ci` for `just quick-ci`).
+GATE = CONFIG.quick_gate[-1]
+
+
+def changed_lanes(wt: Path, base: str, head: str) -> dict[str, str]:
+    """The changed-paths lanes between two commits; none when no command is configured."""
+    return lanes(run(*CONFIG.changed_paths, base, head, cwd=wt)) if CONFIG.changed_paths else {}
+
+
+def target_env(wt: Path) -> None:
+    """Point the configured build-output variable at the worktree's own folder."""
+    if CONFIG.target_env:
+        os.environ[CONFIG.target_env] = str(wt / "target")
 
 
 def docs_checks(wt: Path, pr: int | str) -> None:
@@ -974,13 +978,16 @@ _required: frozenset[str] | None = None
 
 
 def required_names() -> frozenset[str]:
-    """The required check names, read from GitHub once per run; §13.8's list
-    when the rules API gives none."""
+    """The required check names, read from GitHub once per run; the
+    configuration's list when the rules API gives none, and a stop when that
+    is empty too (with no required check, no failure would count)."""
     global _required
     if _required is None:
-        found = parse_required(gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/main"))
+        found = parse_required(gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
+        if not found and not REQUIRED_FALLBACK:
+            raise Stop(f"the rules API gave no required checks and {CONFIG.source} lists none in [ci] required")
         if not found:
-            say("the rules API gave no required checks; using development.md §13.8's list")
+            say(f"the rules API gave no required checks; using {CONFIG.source}'s list")
         _required = found or REQUIRED_FALLBACK
     return _required
 
@@ -1114,11 +1121,11 @@ def await_main_green(base: str, pr: int) -> None:
             "run",
             "list",
             "--branch",
-            "main",
+            MAIN,
             "--commit",
             base,
             "--workflow",
-            "CI",
+            CONFIG.workflow,
             "--json",
             "status,conclusion,databaseId,event",
         )
@@ -1166,7 +1173,7 @@ def pr_dropped(branch: str, tested: str) -> float | None:
         "--commit",
         tested,
         "--workflow",
-        "CI",
+        CONFIG.workflow,
         "--json",
         "status,conclusion,databaseId",
     )
@@ -1180,10 +1187,10 @@ def pr_dropped(branch: str, tested: str) -> float | None:
 
 
 def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
-    wt = ROOT / ".worktrees" / name
+    wt = WORKTREES / name
     if not wt.is_dir():
         raise Stop(f"{name}: no worktree")
-    os.environ["CARGO_TARGET_DIR"] = str(wt / "target")
+    target_env(wt)
     branch = run("git", "branch", "--show-current", cwd=wt)
     view = gh_json("pr", "view", branch, "--json", "number,state,labels")
     if not isinstance(view, dict) or view.get("state") != "OPEN":
@@ -1197,11 +1204,11 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     old = remote_head(wt, branch)
     if not old:
         raise Stop(f"#{pr}: {branch} isn't on origin")
-    base = run("git", "rev-parse", "origin/main", cwd=wt)
-    if subprocess.run(("git", "rebase", "-q", "origin/main"), cwd=wt, capture_output=True, check=False).returncode:
+    base = run("git", "rev-parse", ORIGIN_MAIN, cwd=wt)
+    if subprocess.run(("git", "rebase", "-q", ORIGIN_MAIN), cwd=wt, capture_output=True, check=False).returncode:
         run("git", "rebase", "--abort", cwd=wt, check=False)
         raise Stop(f"#{pr}: rebase conflict")
-    lane = lanes(run("bash", "scripts/changed-paths.sh", "origin/main", "HEAD", cwd=wt))
+    lane = changed_lanes(wt, ORIGIN_MAIN, "HEAD")
     if lane.get("docs-only") == "true":
         docs_checks(wt, pr)
     else:
@@ -1355,7 +1362,7 @@ def await_coderabbit(pr: int, tested: str) -> None:
     if view is not None and coderabbit_verdict(view, tested) is Review.CLEAN:
         say(f"#{pr} CodeRabbit already found nothing on {tested[:9]}")
         return
-    run("gh", "pr", "comment", str(pr), "--body", "@coderabbitai review")
+    run("gh", "pr", "comment", str(pr), "--body", f"@{CODERABBIT} review")
     asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
     say(f"#{pr} asked CodeRabbit to review {tested[:9]}")
     deadline = time.monotonic() + REVIEW_DEADLINE_S
@@ -1379,7 +1386,7 @@ def await_coderabbit(pr: int, tested: str) -> None:
                     asks_left -= 1
                     say(f"#{pr} CodeRabbit is rate limited for {minutes} min; asking again after it")
                     time.sleep((minutes + 2) * 60)
-                    run("gh", "pr", "comment", str(pr), "--body", "@coderabbitai review")
+                    run("gh", "pr", "comment", str(pr), "--body", f"@{CODERABBIT} review")
                     asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
                     say(f"#{pr} asked CodeRabbit again to review {tested[:9]}")
                     deadline = time.monotonic() + REVIEW_DEADLINE_S
@@ -1410,17 +1417,16 @@ DISPATCH_FIND_S = 5 * 60  # time for a dispatched run to show in the runs list
 OPTIONAL_WAIT_S = 45 * 60  # after a green batch lands, time for the optional jobs before the run is canceled
 READ_DEADLINE_S = 15 * 60
 READ_RETRY_S = 30
-BATCH_WT = ROOT / ".worktrees" / "train-batch"
+BATCH_WT = WORKTREES / "train-batch"
 BATCH_LOCK = SCRATCH / "state" / "batch.lock"
 RECEIPTS = SCRATCH / "state" / "receipts"
-BEHAVIOUR = "behaviour"
-RED_FIRST = "Red-first check"
-# Jobs ci.yml starts on any workflow_dispatch run that no required check
-# needs: the full mutation run, 64 shards of up to 165 min, 8 at once.
-FULL_MUTANTS = "Mutation testing (full"
-# The required check ci.yml reports only on a pull_request run (`changes`,
-# `mutants-shard` and `mutants` are pull_request-only jobs).
-PR_ONLY = frozenset({"Mutation testing (changed code)"})
+BEHAVIOR = CONFIG.behavior_label
+RED_FIRST = CONFIG.red_first_check
+# Jobs the CI workflow starts on any workflow_dispatch run that no required
+# check needs (a full mutation run, say, of many hour-long shards).
+DISPATCH_ONLY = CONFIG.dispatch_only_job_prefixes
+# The required checks the CI workflow reports only on a pull_request run.
+PR_ONLY = CONFIG.pr_only_checks
 UNGATED = "prefix landed, tree not gated as such"
 
 
@@ -1488,7 +1494,7 @@ def parse_batch(args: list[str]) -> list[int] | None:
 
 
 def preflight_problems(rules: object) -> list[str]:
-    """What in `GET /repos/{o}/{r}/rules/branches/main`'s answer makes a batch
+    """What in `GET /repos/{o}/{r}/rules/branches/{base}`'s answer makes a batch
     unsafe: required checks strict (a PR must be up to date, so a squash on a
     newer main is no longer what its checks passed), a merge method beside
     squash, or required check names other than the ones this file gates."""
@@ -1506,7 +1512,10 @@ def preflight_problems(rules: object) -> list[str]:
     names = parse_required(rules)
     if names != REQUIRED_FALLBACK:
         added, gone = sorted(names - REQUIRED_FALLBACK), sorted(REQUIRED_FALLBACK - names)
-        problems.append(f"required checks changed (new {added}, gone {gone}); update REQUIRED_FALLBACK and CI_FEEDERS")
+        problems.append(
+            f"required checks changed (new {added}, gone {gone}); update [ci] required and [ci.feeders] "
+            f"in {CONFIG.source}"
+        )
     return problems
 
 
@@ -1524,7 +1533,7 @@ def batch_refusals(pr: dict, open_list: list[dict], seen: set[str], checks: list
     if PARKED in label_names(pr):
         reasons.append("is parked")
     first_line = ((pr.get("body") or "").splitlines() or [""])[0]
-    if pr.get("baseRefName") != "main" or STACKED_ON.search(first_line):
+    if pr.get("baseRefName") != MAIN or STACKED_ON.search(first_line):
         reasons.append("is stacked; land it singly (merge-async)")
     above = [p["number"] for p in open_list if p.get("baseRefName") == pr.get("headRefName")]
     if above:
@@ -1539,8 +1548,8 @@ def batch_refusals(pr: dict, open_list: list[dict], seen: set[str], checks: list
     for name in sorted(REQUIRED_FALLBACK):
         if buckets.get(name) not in {"pass", "skipping"}:
             reasons.append(f"required check {name!r} is {buckets.get(name) or 'missing'} on {head[:9]}")
-    if BEHAVIOUR in label_names(pr) and buckets.get(RED_FIRST) != "pass":
-        reasons.append(f"labeled {BEHAVIOUR} but the red-first check hasn't passed")
+    if BEHAVIOR in label_names(pr) and RED_FIRST and buckets.get(RED_FIRST) != "pass":
+        reasons.append(f"labeled {BEHAVIOR} but the red-first check hasn't passed")
     return reasons
 
 
@@ -1637,12 +1646,7 @@ def failing_jobs(jobs: list[dict], required: frozenset[str]) -> tuple[str, ...]:
 
 # A failing job and the changed-paths lane of the paths it checks; any other
 # job checks code (`docs-only` not "true").
-JOB_LANES = (
-    ("UI journeys", "ui"),
-    ("UI build", "ui"),
-    ("Service managers", "service"),
-    ("Check (macos-latest)", "macos"),
-)
+JOB_LANES = CONFIG.job_lanes
 
 
 def job_lane(name: str) -> str:
@@ -2088,12 +2092,12 @@ def required_buckets(pr: int) -> list[dict] | None:
 
 
 def worktree_for(branch: str) -> str | None:
-    """The name of the worktree under .worktrees/ with `branch` checked out."""
+    """The name of the worktree under the worktrees folder with `branch` checked out."""
     path = None
     for line in git("worktree", "list", "--porcelain").stdout.splitlines():
         if line.startswith("worktree "):
             path = Path(line.removeprefix("worktree "))
-        elif line == f"branch refs/heads/{branch}" and path is not None and path.parent == ROOT / ".worktrees":
+        elif line == f"branch refs/heads/{branch}" and path is not None and path.parent == WORKTREES:
             return path.name
     return None
 
@@ -2110,7 +2114,7 @@ class GitHubBatch:
     def main_head(self) -> str:
         def read() -> str | None:
             try:
-                return remote_head(ROOT, "main") or None
+                return remote_head(ROOT, MAIN) or None
             except Stop:
                 return None
 
@@ -2129,9 +2133,9 @@ class GitHubBatch:
         return built
 
     def local_checks(self, built: Built, members: list[Member]) -> None:
-        os.environ["CARGO_TARGET_DIR"] = str(BATCH_WT / "target")
+        target_env(BATCH_WT)
         label = "batch-" + "-".join(str(m.number) for m in members)
-        lane = lanes(run("bash", "scripts/changed-paths.sh", built.base, "HEAD", cwd=BATCH_WT))
+        lane = changed_lanes(BATCH_WT, built.base, "HEAD")
         if lane.get("docs-only") == "true":
             docs_checks(BATCH_WT, label)
         else:
@@ -2152,7 +2156,7 @@ class GitHubBatch:
         if push.returncode or re.search(r"bypass", push.stderr, re.IGNORECASE):
             raise Stop(f"push of {branch} failed or bypassed a rule: {push.stderr.strip()[-300:]}")
         self.live[branch] = None
-        run("gh", "workflow", "run", "ci.yml", "--repo", "/".join(REPO), "--ref", branch)
+        run("gh", "workflow", "run", CONFIG.workflow_file, "--repo", "/".join(REPO), "--ref", branch)
         found = self.find_run(branch, built.commit)
         if found is None:
             return CIResult(
@@ -2172,10 +2176,9 @@ class GitHubBatch:
             got = read_jobs(view, gated) if isinstance(view, dict) else None
             if got is not None:
                 jobs, verdict = got
-                if any((j.get("name") or "").startswith(FULL_MUTANTS) for j in jobs):
-                    say_once(
-                        built.commit, f"run {run_id} also started ci.yml's full mutation run; canceled with the run"
-                    )
+                extra = sorted({j.get("name") or "?" for j in jobs if (j.get("name") or "").startswith(DISPATCH_ONLY)})
+                if extra:
+                    say_once(built.commit, f"run {run_id} also started {', '.join(extra)}; canceled with the run")
                 if verdict.dropped:
                     why = f"GitHub never started {', '.join(verdict.dropped)}"
                     return CIResult(CIVerdict.ABANDONED, run_id, branch, why=why)
@@ -2196,7 +2199,7 @@ class GitHubBatch:
         deadline = time.monotonic() + DISPATCH_FIND_S
         while time.monotonic() < deadline:
             runs = gh_json(
-                "run", "list", "--repo", "/".join(REPO), "--workflow", "CI", "--branch", branch,
+                "run", "list", "--repo", "/".join(REPO), "--workflow", CONFIG.workflow, "--branch", branch,
                 "--event", "workflow_dispatch", "--json", "databaseId,status,conclusion,headSha",
             )  # fmt: skip
             mine = [r for r in runs if r.get("headSha") == commit] if isinstance(runs, list) else []
@@ -2221,7 +2224,7 @@ class GitHubBatch:
         while True:
             got = read_jobs({"databaseId": result.run_id}, gated)
             jobs = got[0] if got else []
-            rest = [j for j in jobs if not (j.get("name") or "").startswith(FULL_MUTANTS)]
+            rest = [j for j in jobs if not (j.get("name") or "").startswith(DISPATCH_ONLY)]
             unfinished = [j.get("name") or "?" for j in rest if j.get("status") != "completed"]
             if got and (not unfinished or time.monotonic() > deadline):
                 failed = [
@@ -2301,16 +2304,16 @@ class GitHubBatch:
         return all(buckets.get(name) in {"pass", "skipping"} for name in REQUIRED_FALLBACK)
 
     def member_lanes(self, member: Member) -> dict[str, str]:
-        base = git("merge-base", "origin/main", member.head, check=False).stdout.strip()
+        base = git("merge-base", ORIGIN_MAIN, member.head, check=False).stdout.strip()
         try:
-            return lanes(run("bash", "scripts/changed-paths.sh", base, member.head, cwd=BATCH_WT)) if base else {}
+            return changed_lanes(BATCH_WT, base, member.head) if base else {}
         except Stop:
             return {}
 
     def land_single(self, member: Member) -> None:
         name = worktree_for(member.branch)
         if name is None:
-            raise Stop(f"#{member.number} must land singly, but no worktree under .worktrees/ has {member.branch}")
+            raise Stop(f"#{member.number} must land singly, but no worktree under {WORKTREES} has {member.branch}")
         land(name, False)
 
     def close(self) -> None:
@@ -2340,7 +2343,7 @@ def run_batch(numbers: list[int], dry_run: bool) -> None:
     `land_batch` with a receipt."""
     with batch_lock():
         problems = preflight_problems(
-            read_retrying("main's rules", lambda: gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/main"))
+            read_retrying("main's rules", lambda: gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
         )
         if problems:
             raise Stop("batching refused: " + "; ".join(problems))
@@ -2363,7 +2366,7 @@ def run_batch(numbers: list[int], dry_run: bool) -> None:
         leftover = read_retrying(
             "the dispatched CI runs",
             lambda: gh_json(
-                "run", "list", "--repo", "/".join(REPO), "--workflow", "CI", "--event", "workflow_dispatch",
+                "run", "list", "--repo", "/".join(REPO), "--workflow", CONFIG.workflow, "--event", "workflow_dispatch",
                 "--limit", "50", "--json", "headBranch,databaseId,status",
             ),
         )  # fmt: skip
@@ -2375,8 +2378,8 @@ def run_batch(numbers: list[int], dry_run: bool) -> None:
         members = {
             n: Member(n, views[n].get("title") or "", views[n]["headRefOid"], views[n]["headRefName"]) for n in numbers
         }
-        git("fetch", "-q", "origin", "main")
-        base = git("rev-parse", "origin/main").stdout.strip()
+        git("fetch", "-q", "origin", MAIN)
+        base = git("rev-parse", ORIGIN_MAIN).stdout.strip()
         for m in members.values():
             have(m.head)
         with_main, pairs = conflicts(base, {n: m.head for n, m in members.items()})
@@ -2422,19 +2425,7 @@ def parse_args(argv: list[str]) -> tuple[list[str], bool, bool] | None:
     return names, "--coderabbit" in argv, "--fixes-main" in argv
 
 
-def self_test() -> int:
-    """train.py's decision tests (tests/test_train.py, tests/test_slots.py), shipped in the package,
-    run against the installed package with this interpreter."""
-    here = Path(__file__).resolve().parent
-    tests = [str(here / "tests" / "unit" / name) for name in ("test_train.py", "test_slots.py")]
-    env = {**os.environ, "PYTHONPATH": str(here.parent), "PYTHONDONTWRITEBYTECODE": "1"}
-    command = ("uvx", "--python", sys.executable, "--with", "pytest", "pytest", "-q", "-p", "no:cacheprovider", *tests)
-    return subprocess.run(command, cwd=here, env=env, check=False).returncode
-
-
 def main(argv: list[str]) -> int:
-    if argv == ["--test"]:
-        return self_test()
     if argv and argv[0] == "--batch":
         dry_run = "--dry-run" in argv
         numbers = parse_batch([a for a in argv[1:] if a != "--dry-run"])
