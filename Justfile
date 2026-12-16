@@ -47,18 +47,25 @@ test-unit *args:
     uv run pytest {{ tests }}/unit {{ script_tests }} "$@"
 
 # The integration tests: real git in throwaway repositories (a bare origin and
-# its clones) driving the train's git paths against the fake GitHub.
+# its clones) driving the train's git paths against the fake GitHub. With
+# them the tests marked `isolation`, which run the whole suite again against
+# a configuration whose root is a real checkout and require it untouched:
+# MERGE_TRAIN_ISOLATION=1 opts in (the conftest skips them otherwise), so
+# `test-integration` and `test` run them, as CI does through these recipes,
+# and the shipped `merge-train run --test` and mutmut's runs, which don't set
+# it, skip them and stay as fast as the suite alone.
 test-integration *args:
-    uv run pytest {{ tests }}/integration "$@"
+    MERGE_TRAIN_ISOLATION=1 uv run pytest {{ tests }}/integration "$@"
 
 # The feature scenarios: the train's rules in Given/When/Then (pytest-bdd),
 # stepped through the fake GitHub.
 test-features *args:
     uv run pytest {{ tests }}/features "$@"
 
-# All three suites in one pytest run, for one summary line.
+# All three suites in one pytest run, for one summary line, with the
+# `isolation` tests (see test-integration).
 test *args:
-    uv run pytest {{ tests }}/unit {{ script_tests }} {{ tests }}/integration {{ tests }}/features "$@"
+    MERGE_TRAIN_ISOLATION=1 uv run pytest {{ tests }}/unit {{ script_tests }} {{ tests }}/integration {{ tests }}/features "$@"
 
 # Mutation testing on the lines changed since `base`'s merge base (CI's gate
 # on a pull request). Fails when a mutant survives or no test reaches it,

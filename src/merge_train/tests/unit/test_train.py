@@ -26,6 +26,7 @@ from train_fakes import no_runner as _no_runner
 from train_fakes import pr_view as _pr
 
 from merge_train import train
+from merge_train.config import Config
 from merge_train.train import (
     REQUIRED_FALLBACK,
     BisectVerdict,
@@ -492,14 +493,15 @@ def test_required_names_come_from_the_rules_api_answer() -> None:
     assert parse_required({"message": "Not Found"}) == frozenset()
 
 
-def test_the_fallback_list_matches_development_md() -> None:
+def test_the_fallback_list_matches_development_md(configured: Config) -> None:
     """Ladderback's development.md §13.8 lists the ruleset's required checks;
     the configured fallback is that list. Runs only against a configuration
-    whose root is a Ladderback checkout (MERGE_TRAIN_TEST_CONFIG)."""
-    path = train.ROOT / "docs" / "design" / "development.md"
+    whose root is a Ladderback checkout (MERGE_TRAIN_TEST_CONFIG), and only
+    reads it."""
+    path = configured.root / "docs" / "design" / "development.md"
     if not path.is_file():
         pytest.skip(
-            f"no Ladderback checkout at {train.ROOT}: a check of Ladderback's own docs, which only a run with "
+            f"no Ladderback checkout at {configured.root}: a check of Ladderback's own docs, which only a run with "
             "MERGE_TRAIN_TEST_CONFIG naming Ladderback's merge-train.toml can make; the suite's own "
             "configuration has no checkout, by design"
         )
@@ -1211,7 +1213,8 @@ def test_dropping_a_combined_run_cancels_it_and_waits_only_until_it_ends(
     monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
     """A run still going is canceled and seen to end at once; a finished one
-    refuses the cancel, which isn't a failure."""
+    refuses the cancel, which isn't a failure. The branch's delete fails, as
+    the test's own root holds no repository, and says so."""
     from train_fakes import FakeGitHub
 
     gh = FakeGitHub(monkeypatch)

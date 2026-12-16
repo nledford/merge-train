@@ -85,7 +85,8 @@ def main(argv: list[str]) -> int:
     tree = scratch / "tree"
     git("worktree", "add", "-q", "--detach", str(tree), first)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "TRAIN_"))}
-    env |= {"PYTHONPATH": str(tree / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
+    # The `isolation` tests too: a first commit that changes one is judged on it.
+    env |= {"PYTHONPATH": str(tree / "src"), "PYTHONDONTWRITEBYTECODE": "1", "MERGE_TRAIN_ISOLATION": "1"}
     try:
         results = []
         for target in chosen:
