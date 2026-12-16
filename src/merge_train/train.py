@@ -2426,7 +2426,7 @@ def self_test() -> int:
     """train.py's decision tests (tests/test_train.py, tests/test_slots.py), shipped in the package,
     run against the installed package with this interpreter."""
     here = Path(__file__).resolve().parent
-    tests = [str(here / "tests" / name) for name in ("test_train.py", "test_slots.py")]
+    tests = [str(here / "tests" / "unit" / name) for name in ("test_train.py", "test_slots.py")]
     env = {**os.environ, "PYTHONPATH": str(here.parent), "PYTHONDONTWRITEBYTECODE": "1"}
     command = ("uvx", "--python", sys.executable, "--with", "pytest", "pytest", "-q", "-p", "no:cacheprovider", *tests)
     return subprocess.run(command, cwd=here, env=env, check=False).returncode
