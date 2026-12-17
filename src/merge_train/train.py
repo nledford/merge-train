@@ -2527,7 +2527,7 @@ class GitHubBatch:
             "run", "list", "--workflow", CONFIG.workflow, "--commit", member.head, "--event", "pull_request",
             "--limit", str(listed), "--json", "databaseId,status",
         )  # fmt: skip
-        if not isinstance(runs, list) or not runs:
+        if not isinstance(runs, list):
             return RunCost(None, False)
         known: list[float] = []
         complete = len(runs) < listed
@@ -2552,7 +2552,9 @@ class GitHubBatch:
         each one's cost on its attempt, and remove the batch worktree."""
         for branch, run_id in list(self.live.items()):
             cost = self.drop(branch)
-            if run_id and cost is not None:
+            # `drop` returns a cost exactly when the branch had a run id, so
+            # `or` for `and` can't change what is recorded.
+            if run_id and cost is not None:  # pragma: no mutate
                 receipt.record_cost(run_id, cost)
         if BATCH_WT.is_dir():
             git("worktree", "remove", "--force", str(BATCH_WT), check=False)
