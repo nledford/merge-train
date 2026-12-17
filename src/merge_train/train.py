@@ -1816,7 +1816,6 @@ class Receipt:
             "prs": [],
             "batch": [],
             "single": [],
-            "comparison": None,
             "attempts": [],
             "bisect": None,
             "merges": [],
@@ -2077,7 +2076,6 @@ def land_batch(
     by_number = {m.number: m for m in (*batch, *single)}
     receipt.update(
         comparison={
-            "baseline": "serial",
             "prs": [
                 comparison_row(
                     n,
