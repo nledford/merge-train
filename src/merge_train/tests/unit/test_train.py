@@ -791,10 +791,10 @@ def test_runner_seconds_counts_completed_time_and_skips_bad_timestamps() -> None
     assert train.runner_seconds(jobs) == 7540.5
 
 
-def test_batch_attempt_records_dispatch_split_and_runner_cost() -> None:
+def test_batch_attempt_records_dispatch_split_and_an_unknown_cost_until_the_run_ends() -> None:
     members = [Member(n, "title", H, f"feature-{n}") for n in (1, 2)]
     built = Built("base", (("commit-1", "tree-1"), ("commit-2", "tree-2")))
-    result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch", runner_seconds=90.0)
+    result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch")
 
     record = attempt_record("batch", members, built, result, {"Pull request title"}, {"ui": "true"})
 
@@ -808,39 +808,31 @@ def test_batch_attempt_records_dispatch_split_and_runner_cost() -> None:
 
     assert record["not_gated_on_dispatch"] == ["Pull request title"]
     assert record["lanes"] == {"ui": "true"}
-    assert record["runner_seconds"] == 90.0
-    assert record["runner_seconds_per_pr"] == 45.0
-
-
-def test_receipt_updates_runner_cost_without_members(tmp_path: Path) -> None:
-    receipt = Receipt(tmp_path / "receipt.json", {})
-    assert receipt.data["comparison"] is None
-    receipt.append("attempts", {"run_id": 7, "prs": [], "runner_seconds": 10.0})
-
-    receipt.update_attempt(7, 40.0)
-
-    assert receipt.data["attempts"][0]["runner_seconds_per_pr"] is None
-
-
-def test_receipt_updates_runner_cost_for_a_completed_run(tmp_path: Path) -> None:
-    receipt = Receipt(tmp_path / "receipt.json", {})
-    receipt.append(
-        "attempts",
-        {
-            "run_id": 7,
-            "prs": [1, 2],
-            "runner_seconds": 10.0,
-            "runner_seconds_per_pr": 5.0,
-        },
+    assert (record["runner_seconds"], record["runner_seconds_per_pr"], record["runner_seconds_complete"]) == (
+        None,
+        None,
+        False,
     )
 
-    receipt.update_attempt(7, 40.0)
 
-    assert receipt.data["attempts"][0]["runner_seconds"] == 40.0
-    assert receipt.data["attempts"][0]["runner_seconds_per_pr"] == 20.0
+def test_a_cost_goes_on_the_attempt_of_its_run(tmp_path: Path) -> None:
+    receipt = Receipt(tmp_path / "receipt.json", {})
+    receipt.append("attempts", {"run_id": 7, "prs": [1, 2]})
+    receipt.append("attempts", {"run_id": 8, "prs": [1]})
+    receipt.record_cost(7, train.RunCost(40.0, True))
+    receipt.record_cost(9, train.RunCost(1.0, True))
+    first, second = train.json.loads(receipt.path.read_text())["attempts"]
+    assert first == {
+        "run_id": 7,
+        "prs": [1, 2],
+        "runner_seconds": 40.0,
+        "runner_seconds_per_pr": 20.0,
+        "runner_seconds_complete": True,
+    }
+    assert second == {"run_id": 8, "prs": [1]}
 
 
-def test_optional_jobs_return_the_complete_accounting_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_optional_jobs_summarize_failures_and_unfinished_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     jobs = [
         {
             "name": "Optional failure",
@@ -858,12 +850,7 @@ def test_optional_jobs_return_the_complete_accounting_summary(monkeypatch: pytes
 
     summary = train.GitHubBatch(dry_run=False).optional_results(result)
 
-    assert summary == {
-        "run_id": 7,
-        "failed": ["Optional failure"],
-        "unfinished": ["Optional queued"],
-        "runner_seconds": 120.0,
-    }
+    assert summary == {"run_id": 7, "failed": ["Optional failure"], "unfinished": ["Optional queued"]}
 
 
 def test_optional_jobs_report_unreadable_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -874,12 +861,7 @@ def test_optional_jobs_report_unreadable_jobs(monkeypatch: pytest.MonkeyPatch) -
 
     summary = train.GitHubBatch(dry_run=False).optional_results(result)
 
-    assert summary == {
-        "run_id": 7,
-        "failed": [],
-        "unfinished": ["(jobs unreadable)"],
-        "runner_seconds": 0.0,
-    }
+    assert summary == {"run_id": 7, "failed": [], "unfinished": ["(jobs unreadable)"]}
 
 
 @pytest.mark.parametrize(
@@ -958,10 +940,9 @@ def test_batch_ci_results_preserve_each_verdict_and_accounting(
     assert result.branch == "train/x"
     assert result.failed == expected_failed
     assert result.why == expected_why
-    assert result.runner_seconds == 60.0
 
 
-def test_batch_ci_keeps_runner_time_when_no_verdict_arrives(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_batch_ci_is_abandoned_when_no_verdict_arrives_in_time(monkeypatch: pytest.MonkeyPatch) -> None:
     ops = train.GitHubBatch(dry_run=False)
     monkeypatch.setattr(ops, "new_branch", lambda: "train/x")
     monkeypatch.setattr(ops, "find_run", lambda branch, commit: {"databaseId": 7})
@@ -995,7 +976,6 @@ def test_batch_ci_keeps_runner_time_when_no_verdict_arrives(monkeypatch: pytest.
     assert result.run_id == 7
     assert result.branch == "train/x"
     assert result.why == "no verdict in 2 h"
-    assert result.runner_seconds == 60.0
 
 
 def _dropping(monkeypatch: pytest.MonkeyPatch, statuses: list[str], jobs_answer: object) -> list[tuple]:
@@ -1189,25 +1169,14 @@ def receipt(tmp_path: Path) -> Receipt:
 G, R, A = CIVerdict.GREEN, CIVerdict.RED, CIVerdict.ABANDONED
 
 
-def test_finishing_a_batch_updates_attempt_cost_and_optional_receipt(receipt: Receipt) -> None:
+def test_finishing_a_landed_batch_records_its_cost_and_optional_jobs(receipt: Receipt) -> None:
     ops = FakeOps([G])
-    ops.finish = lambda result, wait_optional: {
-        "run_id": result.run_id,
-        "failed": ["Optional failure"],
-        "unfinished": [],
-        "runner_seconds": 120.0,
-    }
-
+    ops.costs = {1: train.RunCost(120.0, True)}
+    ops.optional_summary = {"run_id": 1, "failed": ["Optional failure"], "unfinished": []}
     land_batch(_members(1, 2), [], ops, receipt)
-
     assert receipt.data["attempts"][0]["runner_seconds"] == 120.0
     assert receipt.data["attempts"][0]["runner_seconds_per_pr"] == 60.0
-    assert receipt.data["optional"] == {
-        "run_id": 1,
-        "failed": ["Optional failure"],
-        "unfinished": [],
-        "runner_seconds": 120.0,
-    }
+    assert receipt.data["optional"] == {"run_id": 1, "failed": ["Optional failure"], "unfinished": []}
 
 
 def test_a_green_batch_merges_in_order_and_gates_only_its_last_commit(receipt: Receipt) -> None:
@@ -1326,17 +1295,6 @@ def test_a_build_conflict_falls_back_to_single_prs_in_order(receipt: Receipt) ->
 def test_a_red_batch_retests_the_suspect_alone_and_lands_it_when_green(receipt: Receipt) -> None:
     lanes_ = {1: {"docs-only": "true"}, 2: {"docs-only": "false"}}
     ops = FakeOps([R, G], lanes_=lanes_)
-
-    def finish(result, wait_optional):
-        ops.finished.append((result.run_id, wait_optional))
-        return {
-            "run_id": result.run_id,
-            "failed": [],
-            "unfinished": [],
-            "runner_seconds": 45.0,
-        }
-
-    ops.finish = finish
     with pytest.raises(Stop, match="#1 fails, alone or with #2"):
         land_batch(_members(1, 2), [], ops, receipt)
     assert ops.builds == [("m1", (1, 2)), ("m1", (2,))]
@@ -1344,9 +1302,7 @@ def test_a_red_batch_retests_the_suspect_alone_and_lands_it_when_green(receipt: 
     assert receipt.data["bisect"]["retested"] == 2
     assert receipt.data["outcome"] == "red"
     assert ops.finished == [(1, False), (2, True)]
-    assert receipt.data["optional"]["runner_seconds"] == 45.0
-    assert receipt.data["attempts"][1]["runner_seconds"] == 45.0
-    assert receipt.data["attempts"][1]["runner_seconds_per_pr"] == 45.0
+    assert receipt.data["optional"] == {"run_id": 2, "failed": [], "unfinished": []}
     assert receipt.data["gated"][0]["commit"] == "sq2"
 
 
@@ -1414,7 +1370,7 @@ def test_a_local_gate_failure_records_the_lanes_of_the_build_that_failed(receipt
     assert ops.runs == 1
 
 
-def test_batch_ci_with_unreadable_jobs_reports_zero_runner_time(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_batch_ci_with_unreadable_jobs_is_abandoned_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     ops = train.GitHubBatch(dry_run=False)
     monkeypatch.setattr(ops, "new_branch", lambda: "train/x")
     monkeypatch.setattr(ops, "find_run", lambda branch, commit: {"databaseId": 7})
@@ -1431,7 +1387,7 @@ def test_batch_ci_with_unreadable_jobs_reports_zero_runner_time(monkeypatch: pyt
     assert result.verdict is CIVerdict.ABANDONED
     assert result.run_id == 7
     assert result.branch == "train/x"
-    assert result.runner_seconds == 0.0
+    assert result.why == "no verdict in 0 h"
 
 
 def test_a_dry_run_dispatches_and_merges_nothing(receipt: Receipt, capsys) -> None:

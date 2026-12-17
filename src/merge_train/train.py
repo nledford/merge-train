@@ -498,7 +498,8 @@ def lanes(out: str) -> dict[str, str]:
 
 
 def runner_seconds(jobs: list[dict]) -> float:
-    """Total billable runner time in completed jobs, excluding queue time."""
+    """Wall-clock runner time in the jobs that have both a start and an end
+    (queue time excluded): not GitHub's billed minutes, which round each job up."""
     total = 0.0
     for job in jobs:
         started, completed = job.get("started_at"), job.get("completed_at")
@@ -1070,6 +1071,20 @@ def read_jobs(run: dict, required: frozenset[str]) -> tuple[list[dict], JobsVerd
     return jobs, judge_jobs(jobs, required, not_acquired, time.time(), run.get("status") == "completed")
 
 
+def run_cost(run_id: int, ended: bool) -> RunCost:
+    """What a run's jobs used, read once (`ended`: the run had completed).
+    Unknown when the jobs can't be read; partial when the run hadn't ended,
+    a job hadn't finished, or GitHub has more jobs than its one page."""
+    answer = gh_json("api", f"repos/{'/'.join(REPO)}/actions/runs/{run_id}/jobs?per_page=100")
+    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    if not isinstance(jobs, list):
+        return RunCost(None, False)
+    jobs = [j for j in jobs if isinstance(j, dict)]
+    whole = answer.get("total_count") == len(jobs)
+    finished = all(isinstance(j.get("completed_at"), str) for j in jobs)
+    return RunCost(runner_seconds(jobs), ended and whole and finished)
+
+
 def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> float:
     """A required job GitHub never started: rerun the run's failed jobs
     (`gh run rerun --failed`) when the run is done and no rerun is under way
@@ -1513,7 +1528,6 @@ class CIResult:
     branch: str = ""
     failed: tuple[str, ...] = ()
     why: str = ""
-    runner_seconds: float = 0.0
 
     @property
     def green(self) -> bool:
@@ -1809,12 +1823,14 @@ class Receipt:
         self.data[key].append(item)
         self.write()
 
-    def update_attempt(self, run_id: int, runner_seconds_: float) -> None:
+    def record_cost(self, run_id: int, cost: RunCost) -> None:
+        """Put a run's cost on the attempt that dispatched it."""
         for attempt in reversed(self.data["attempts"]):
             if attempt.get("run_id") == run_id:
-                attempt["runner_seconds"] = runner_seconds_
-                count = len(attempt.get("prs") or [])
-                attempt["runner_seconds_per_pr"] = runner_seconds_ / count if count else None
+                seconds = cost.seconds
+                attempt["runner_seconds"] = seconds
+                attempt["runner_seconds_per_pr"] = None if seconds is None else seconds / len(attempt["prs"])
+                attempt["runner_seconds_complete"] = cost.complete
                 self.write()
                 return
 
@@ -1847,9 +1863,20 @@ def attempt_record(
         "gated_on_dispatch": sorted(REQUIRED_FALLBACK - set(not_gated)),
         "not_gated_on_dispatch": sorted(not_gated),
         "lanes": dict(sorted((lanes_ or {}).items())),
-        "runner_seconds": result.runner_seconds if result else None,
-        "runner_seconds_per_pr": (result.runner_seconds / len(members) if result and members else None),
+        # Filled in by `record_cost` once the run has ended; unknown until then.
+        "runner_seconds": None,
+        "runner_seconds_per_pr": None,
+        "runner_seconds_complete": False,
     }
+
+
+def end_run(result: CIResult, wait_optional: bool, ops, receipt: Receipt) -> dict | None:
+    """Done with a combined run: finish it and put its cost on its attempt.
+    The optional jobs' summary (None unless waited for)."""
+    done = ops.finish(result, wait_optional=wait_optional)
+    if done.cost is not None:
+        receipt.record_cost(result.run_id, done.cost)
+    return done.optional
 
 
 def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Built, CIResult | None]:
@@ -1878,16 +1905,16 @@ def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Bui
         result = ops.ci(built, members)
         receipt.append("attempts", attempt_record(kind, members, built, result, not_gated, lanes_))
         if result.verdict is CIVerdict.RED:
-            ops.finish(result, wait_optional=False)
+            end_run(result, False, ops, receipt)
             return built, result
         if result.verdict is CIVerdict.ABANDONED:
-            ops.finish(result, wait_optional=False)
+            end_run(result, False, ops, receipt)
             say(f"combined run {result.run_id} abandoned ({result.why}); rebuilding")
             continue
         gate = merge_gate({m.number: m.head for m in members}, ops.heads(members), base, ops.main_head())
         if gate is Gate.MERGE:
             return built, result
-        ops.finish(result, wait_optional=False)
+        end_run(result, False, ops, receipt)
         if gate is Gate.HEAD_CHANGED:
             raise Stop(f"{gate.value} (tested {', '.join(f'#{m.number}' for m in members)}); nothing merged")
         say(f"main moved from {base[:9]} while run {result.run_id} ran; rebuilding on the new main")
@@ -1975,10 +2002,7 @@ def bisect(members: list[Member], red: CIResult, ops, receipt: Receipt) -> Stop:
     )
     if verdict.land is not None:
         merge_all([member], built, alone, ops, receipt)
-        optional = ops.finish(alone, wait_optional=True)
-        if optional and alone.run_id and optional.get("runner_seconds") is not None:
-            receipt.update_attempt(alone.run_id, optional["runner_seconds"])
-        receipt.update(optional=optional)
+        receipt.update(optional=end_run(alone, True, ops, receipt))
     receipt.update(outcome="red")
     failed = ", ".join(red.failed) or red.why
     if verdict.culprit == candidate:
@@ -2033,10 +2057,7 @@ def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt)
         try:
             merge_all(batch, built, result, ops, receipt)
         finally:
-            optional = ops.finish(result, wait_optional=receipt.data["outcome"] == "running")
-            if optional and result.run_id and optional.get("runner_seconds") is not None:
-                receipt.update_attempt(result.run_id, optional["runner_seconds"])
-            receipt.update(optional=optional)
+            receipt.update(optional=end_run(result, receipt.data["outcome"] == "running", ops, receipt))
         receipt.update(outcome="landed")
         break
     for member in single:
@@ -2280,7 +2301,6 @@ class GitHubBatch:
         self.live[branch] = run_id
         say(f"CI dispatched on {branch} ({built.commit[:9]}): run {run_id}")
         deadline = time.monotonic() + CI_REPORT_S
-        used = 0.0
         while True:
             view = read_retrying(
                 f"run {run_id}",
@@ -2289,39 +2309,22 @@ class GitHubBatch:
             got = read_jobs(view, gated) if isinstance(view, dict) else None
             if got is not None:
                 jobs, verdict = got
-                used = runner_seconds(jobs)
                 extra = sorted({j.get("name") or "?" for j in jobs if (j.get("name") or "").startswith(DISPATCH_ONLY)})
                 if extra:
                     say_once(built.commit, f"run {run_id} also started {', '.join(extra)}; canceled with the run")
                 if verdict.dropped:
                     why = f"GitHub never started {', '.join(verdict.dropped)}"
-                    return CIResult(CIVerdict.ABANDONED, run_id, branch, why=why, runner_seconds=used)
+                    return CIResult(CIVerdict.ABANDONED, run_id, branch, why=why)
                 if verdict.ci is MainCI.GREEN:
-                    return CIResult(CIVerdict.GREEN, run_id, branch, runner_seconds=used)
+                    return CIResult(CIVerdict.GREEN, run_id, branch)
                 if verdict.ci is MainCI.RED:
-                    return CIResult(
-                        CIVerdict.RED,
-                        run_id,
-                        branch,
-                        failed=failing_jobs(jobs, gated),
-                        runner_seconds=used,
-                    )
+                    return CIResult(CIVerdict.RED, run_id, branch, failing_jobs(jobs, gated))
                 if view.get("status") == "completed":
                     return CIResult(
-                        CIVerdict.ABANDONED,
-                        run_id,
-                        branch,
-                        why="the run ended with no verdict on the required jobs",
-                        runner_seconds=used,
+                        CIVerdict.ABANDONED, run_id, branch, why="the run ended with no verdict on the required jobs"
                     )
             if time.monotonic() > deadline:
-                return CIResult(
-                    CIVerdict.ABANDONED,
-                    run_id,
-                    branch,
-                    why=f"no verdict in {CI_REPORT_S // 3600} h",
-                    runner_seconds=used,
-                )
+                return CIResult(CIVerdict.ABANDONED, run_id, branch, why=f"no verdict in {CI_REPORT_S // 3600} h")
             watch()
             time.sleep(POLL_S)
 
@@ -2338,15 +2341,14 @@ class GitHubBatch:
             time.sleep(10)
         return None
 
-    def finish(self, result: CIResult, wait_optional: bool) -> dict | None:
+    def finish(self, result: CIResult, wait_optional: bool) -> Finished:
         """Done with a combined run: after a batch landed, give its optional
         jobs (but the full mutation run) up to OPTIONAL_WAIT_S and log their
-        failures; then cancel what still runs and delete the branch."""
+        failures; then cancel what still runs, read its cost and delete the branch."""
         summary_: dict | None = None
         if result.run_id and wait_optional:
             summary_ = self.optional_results(result)
-        self.drop(result.branch)
-        return summary_
+        return Finished(summary_, self.drop(result.branch))
 
     def optional_results(self, result: CIResult) -> dict:
         deadline = time.monotonic() + OPTIONAL_WAIT_S
@@ -2365,36 +2367,34 @@ class GitHubBatch:
                 for name in failed:
                     say(f"optional job failed on the batch's run {result.run_id}: {name} (not gating)")
                 record_optional_failures(OPTIONAL_FAILURES, time.strftime("%Y-%m-%d"), result.branch, tuple(failed))
-                return {
-                    "run_id": result.run_id,
-                    "failed": failed,
-                    "unfinished": unfinished,
-                    "runner_seconds": runner_seconds(jobs),
-                }
+                return {"run_id": result.run_id, "failed": failed, "unfinished": unfinished}
             if time.monotonic() > deadline:
-                return {
-                    "run_id": result.run_id,
-                    "failed": [],
-                    "unfinished": ["(jobs unreadable)"],
-                    "runner_seconds": 0.0,
-                }
+                return {"run_id": result.run_id, "failed": [], "unfinished": ["(jobs unreadable)"]}
             time.sleep(POLL_S)
 
-    def drop(self, branch: str) -> None:
+    def drop(self, branch: str) -> RunCost | None:
+        """Cancel the branch's run, wait (up to two minutes) for it to end,
+        then read what its jobs used; delete the branch. None when no run was
+        found for it."""
         run_id = self.live.pop(branch, None)
+        cost = None
         if run_id:
             # A run that ended meanwhile refuses the cancel; that's fine.
             run("gh", "run", "cancel", str(run_id), check=False)  # pragma: no mutate (check=None is as falsy)
+            ended = False
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
                 view = gh_json("run", "view", str(run_id), "--json", "status")
                 if isinstance(view, dict) and view.get("status") == "completed":
+                    ended = True
                     break
                 time.sleep(10)
+            cost = run_cost(run_id, ended)
         if branch:
             done = git("push", "-q", "origin", "--delete", branch, check=False)
             if done.returncode and "remote ref does not exist" not in done.stderr:
                 say(f"couldn't delete {branch}: {done.stderr.strip()[-200:]}")
+        return cost
 
     def heads(self, members: list[Member]) -> dict[int, str | None]:
         found = {}
