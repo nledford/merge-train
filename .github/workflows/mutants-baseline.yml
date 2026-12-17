@@ -1,0 +1,42 @@
+# The whole baseline, weekly: `just mutants-baseline` runs every mutant
+# mutants-baseline.txt lists and fails when one is caught now (remove its
+# entry) or no longer exists. A pull request's gate only tests the lines it
+# changes, so without this a listed mutant a later test kills stays listed.
+#
+# Not a required check: no pull request runs it. Its job name is its own; the
+# ruleset requires ci.yml's jobs by name, and none of them changes here.
+name: Mutation baseline
+
+on:
+  schedule:
+    # Mondays, 05:17 UTC.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time; a queued run waits for the one in progress.
+concurrency:
+  group: mutants-baseline
+  cancel-in-progress: false
+
+env:
+  # The installer pins just itself, as in ci.yml.
+  JUST_VERSION: "1.59.0"
+
+jobs:
+  mutants-baseline:
+    name: Mutation testing (baseline)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      - run: uv sync --locked
+      - run: just mutants-baseline --max-children 4

@@ -1,404 +1,383 @@
-# Mutants no test catches yet, each `<mutant id> <reason>` (scripts/mutation_gate.py).
+# Mutants no test catches yet, each `<mutant name> [<fingerprint>] <reason>`
+# (scripts/mutation_gate.py): the fingerprint names the mutation, the name is
+# mutmut's number for it when listed (`just mutants-rekey` updates the names).
 # This list only shrinks: `just mutants` fails when it gains an entry, and asks
 # for an entry's removal once a test catches that mutant. Each function's
 # entries have a burn-down issue. Never add an entry; write the test.
-merge_train.cli.x__run__mutmut_1 no tests: the run subcommand's --test branch isn't tested in-process yet; #24
-merge_train.cli.x__run__mutmut_2 no tests: the run subcommand's --test branch isn't tested in-process yet; #24
-merge_train.cli.x__run__mutmut_3 no tests: the run subcommand's --test branch isn't tested in-process yet; #24
-merge_train.cli.x__script__mutmut_1 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_2 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_3 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_4 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_5 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_6 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_7 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_8 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_9 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_10 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_11 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_12 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_13 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_14 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_15 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_16 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_17 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_18 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_19 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_20 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_21 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_22 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_23 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_24 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_25 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_26 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x__script__mutmut_27 no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
-merge_train.cli.x_main__mutmut_38 no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
-merge_train.cli.x_main__mutmut_39 no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
-merge_train.cli.x_main__mutmut_40 no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
-merge_train.cli.x_main__mutmut_41 no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
-merge_train.cli.x_main__mutmut_42 no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
-merge_train.cli.x_main__mutmut_43 no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
-merge_train.cli.x_main__mutmut_44 no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
-merge_train.cli.x_self_test__mutmut_1 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_2 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_3 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_4 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_5 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_6 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_7 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_8 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_9 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_10 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_11 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_12 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_13 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_14 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_15 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_16 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_17 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_18 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_19 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_20 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_21 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_22 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_23 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_24 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_25 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_26 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_27 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_28 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_29 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_30 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_31 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_32 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.cli.x_self_test__mutmut_33 no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
-merge_train.config.xǁ_Sectionǁcheck_texts__mutmut_2 survived: a list-check mutant no test tells apart yet; #28
-merge_train.config.xǁ_Sectionǁnumber__mutmut_9 survived: a bound in the whole-number check no test tells apart yet; #29
-merge_train.open_pr.x_git__mutmut_1 no tests: open-pr's git helper isn't tested yet; #30
-merge_train.open_pr.x_git__mutmut_11 no tests: open-pr's git helper isn't tested yet; #30
-merge_train.open_pr.x_main__mutmut_97 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_98 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_99 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_100 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_101 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_103 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_104 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_105 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_106 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_107 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_108 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_109 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_110 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_111 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_112 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_113 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_114 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_115 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_123 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_124 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_125 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_main__mutmut_126 survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
-merge_train.open_pr.x_parse_args__mutmut_7 survived: argparse help text and formatter: output nobody asserts yet; #32
-merge_train.open_pr.x_parse_args__mutmut_30 survived: argparse help text and formatter: output nobody asserts yet; #32
-merge_train.open_pr.x_parse_args__mutmut_32 survived: argparse help text and formatter: output nobody asserts yet; #32
-merge_train.open_pr.x_worktree__mutmut_3 survived: an absolute worktree path mutant no test tells apart yet; #33
-merge_train.train.x_await_coderabbit__mutmut_12 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_13 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_14 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_15 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_16 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_17 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_18 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_19 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_20 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_21 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_22 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_23 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_24 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_25 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_26 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_27 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_28 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_29 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_30 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_31 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_32 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_86 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_87 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_88 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_89 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_90 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_91 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_92 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_93 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_94 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_95 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_96 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_97 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_98 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_99 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_100 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_101 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_102 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_103 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_104 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_105 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_106 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_127 no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_clean_up__mutmut_40 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_clean_up__mutmut_41 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_clean_up__mutmut_42 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_clean_up__mutmut_53 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_clean_up__mutmut_63 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_clean_up__mutmut_64 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_clean_up__mutmut_65 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_git__mutmut_1 survived: a git() keyword argument no test tells apart yet; #37
-merge_train.train.x_land__mutmut_1 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_6 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_178 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_259 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_260 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_262 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_314 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_316 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_318 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_319 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_320 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_321 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_322 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_323 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_391 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land_batch__mutmut_32 survived: the dry run's message text isn't asserted; #39
-merge_train.train.x_land_one__mutmut_54 survived: the after-merge receipt's fields aren't all asserted; #40
-merge_train.train.x_main__mutmut_1 no tests: the train's command line isn't tested in-process yet; #41
-merge_train.train.x_main__mutmut_2 no tests: the train's command line isn't tested in-process yet; #41
-merge_train.train.x_main__mutmut_3 no tests: the train's command line isn't tested in-process yet; #41
-merge_train.train.x_main__mutmut_4 no tests: the train's command line isn't tested in-process yet; #41
-merge_train.train.x_main__mutmut_5 no tests: the train's command line isn't tested in-process yet; #41
-merge_train.train.x_merge_async__mutmut_49 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_50 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_51 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_52 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_53 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_54 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_55 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_56 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_57 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_58 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_59 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_60 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_61 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_62 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_merge_async__mutmut_63 no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_pr_dropped__mutmut_1 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_9 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_12 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_13 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_14 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_15 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_16 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_17 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_18 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_19 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_20 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_21 no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_quick_ci_locked__mutmut_13 survived: the quick gate's log redirection and failure summary text aren't asserted; #44
-merge_train.train.x_quick_ci_locked__mutmut_14 survived: the quick gate's log redirection and failure summary text aren't asserted; #44
-merge_train.train.x_quick_ci_locked__mutmut_15 survived: the quick gate's log redirection and failure summary text aren't asserted; #44
-merge_train.train.x_quick_ci_locked__mutmut_16 survived: the quick gate's log redirection and failure summary text aren't asserted; #44
-merge_train.train.x_quick_ci_locked__mutmut_25 survived: the quick gate's log redirection and failure summary text aren't asserted; #44
-merge_train.train.x_quick_ci_locked__mutmut_40 survived: the quick gate's log redirection and failure summary text aren't asserted; #44
-merge_train.train.x_required_checks_passed__mutmut_3 survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
-merge_train.train.x_required_checks_passed__mutmut_10 survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
-merge_train.train.x_required_checks_passed__mutmut_11 survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
-merge_train.train.x_required_checks_passed__mutmut_12 survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
-merge_train.train.x_required_checks_passed__mutmut_13 survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
-merge_train.train.x_required_checks_passed__mutmut_14 survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
-merge_train.train.x_rerun_dropped__mutmut_98 survived: the rerun call's text/capture keyword arguments aren't asserted; #46
-merge_train.train.x_rerun_dropped__mutmut_99 survived: the rerun call's text/capture keyword arguments aren't asserted; #46
-merge_train.train.x_rerun_dropped__mutmut_101 survived: the rerun call's text/capture keyword arguments aren't asserted; #46
-merge_train.train.x_run__mutmut_1 survived: a run() keyword argument no test tells apart yet; #47
-merge_train.train.x_run_batch__mutmut_1 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_2 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_3 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_4 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_5 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_6 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_7 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_8 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_9 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_10 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_11 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_12 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_13 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_14 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_15 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_16 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_17 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_47 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_55 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_68 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_70 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_71 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_72 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_76 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_77 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_78 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_79 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_80 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_81 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_82 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_87 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_88 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_89 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_90 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_91 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_92 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_96 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_97 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_98 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_99 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_100 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_101 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_102 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_103 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_104 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_105 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_106 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_115 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_144 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_164 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_165 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_166 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_167 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_168 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_169 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_170 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_171 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_172 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_173 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_174 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_175 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_176 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_177 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_178 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_179 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_180 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_181 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_182 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_183 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_184 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_216 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_218 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_219 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_220 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_257 no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_worktree_for__mutmut_23 no tests: no test resolves a worktree by PR number yet; #49
-merge_train.train.x_worktree_for__mutmut_24 no tests: no test resolves a worktree by PR number yet; #49
-merge_train.train.x_worktree_for__mutmut_25 no tests: no test resolves a worktree by PR number yet; #49
-merge_train.train.x_worktree_for__mutmut_26 no tests: no test resolves a worktree by PR number yet; #49
-merge_train.train.x_worktree_for__mutmut_27 no tests: no test resolves a worktree by PR number yet; #49
-merge_train.train.xǁConflictǁ__init____mutmut_1 survived: the conflict's message text isn't asserted; #50
-merge_train.train.xǁGitHubBatchǁci__mutmut_70 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_119 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_123 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_124 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_125 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_127 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_128 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_129 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_130 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_131 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_132 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_133 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_134 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_135 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_136 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_137 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_182 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁland_single__mutmut_4 no tests: no test lands a single member through the batch ops yet; #52
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_1 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_2 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_3 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_4 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_5 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_6 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_7 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_8 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_9 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_10 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_11 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_12 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_13 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_14 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_15 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_16 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_17 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_18 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_19 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_20 no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_19 survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_21 survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_22 survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_23 survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_24 survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_25 survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁListenerǁ__enter____mutmut_6 survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
-merge_train.train.xǁListenerǁ__enter____mutmut_8 survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
-merge_train.train.xǁListenerǁ__enter____mutmut_9 survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
-merge_train.train.xǁListenerǁ__enter____mutmut_10 survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
-merge_train.train.xǁListenerǁ__enter____mutmut_11 survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
-merge_train.verify.x_git__mutmut_1 no tests: verify's git helper isn't tested yet; #56
-merge_train.verify.x_git__mutmut_11 no tests: verify's git helper isn't tested yet; #56
-merge_train.verify.x_guard__mutmut_142 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_143 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_144 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_145 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_146 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_147 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_148 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_149 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_150 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_151 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_152 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_153 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_154 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_155 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_156 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_157 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_158 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_159 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_160 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_196 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_197 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_guard__mutmut_198 no tests: no test drives verify's guard against a real worktree yet; #57
-merge_train.verify.x_main__mutmut_16 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_main__mutmut_17 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_main__mutmut_18 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_main__mutmut_19 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_main__mutmut_20 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_main__mutmut_21 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_main__mutmut_69 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_main__mutmut_70 no tests: verify's command line isn't tested yet; #58
-merge_train.verify.x_pr_size__mutmut_8 no tests: verify's PR-size check isn't tested yet; #59
-merge_train.verify.x_pr_size__mutmut_15 no tests: verify's PR-size check isn't tested yet; #59
-merge_train.verify.x_pr_size__mutmut_16 no tests: verify's PR-size check isn't tested yet; #59
-merge_train.verify.x_pr_size__mutmut_17 no tests: verify's PR-size check isn't tested yet; #59
-merge_train.verify.x_pr_size__mutmut_18 no tests: verify's PR-size check isn't tested yet; #59
-merge_train.verify.x_pr_size__mutmut_19 no tests: verify's PR-size check isn't tested yet; #59
-merge_train.verify.x_pr_size__mutmut_20 no tests: verify's PR-size check isn't tested yet; #59
-merge_train.verify.x_recipe__mutmut_6 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_recipe__mutmut_14 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_recipe__mutmut_15 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_recipe__mutmut_16 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_recipe__mutmut_17 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_recipe__mutmut_18 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_recipe__mutmut_19 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_recipe__mutmut_20 no tests: verify's recipe runner isn't tested yet; #60
-merge_train.verify.x_verify__mutmut_148 no tests: verify's top-level check isn't tested yet; #61
-merge_train.verify.x_verify__mutmut_149 no tests: verify's top-level check isn't tested yet; #61
-merge_train.verify.x_verify__mutmut_395 no tests: verify's top-level check isn't tested yet; #61
-merge_train.verify.x_verify__mutmut_396 no tests: verify's top-level check isn't tested yet; #61
-merge_train.verify.x_verify__mutmut_397 no tests: verify's top-level check isn't tested yet; #61
-merge_train.verify.x_verify__mutmut_398 no tests: verify's top-level check isn't tested yet; #61
-merge_train.verify.x_verify__mutmut_399 no tests: verify's top-level check isn't tested yet; #61
+merge_train.cli.x__run__mutmut_1 [4ca57f14c9ac] no tests: the run subcommand's --test branch isn't tested in-process yet; #24
+merge_train.cli.x__run__mutmut_2 [949e5567e1a1] no tests: the run subcommand's --test branch isn't tested in-process yet; #24
+merge_train.cli.x__run__mutmut_3 [524319bc0f86] no tests: the run subcommand's --test branch isn't tested in-process yet; #24
+merge_train.cli.x__script__mutmut_1 [6bdbb1ddf5d4] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_2 [34ced2311758] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_3 [c980bd59a558] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_4 [1b80c4844e4d] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_5 [f4b540440de9] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_6 [6e8ab1074e86] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_7 [9f584f69ac02] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_8 [500d06c4bb4b] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_9 [db7a059463c1] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_10 [3c43ebbf5062] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_11 [e2f851a14d73] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_12 [26240ea33567] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_13 [d812a393f70a] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_14 [f6032e39bed9] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_15 [6751ce75e26f] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_16 [3446ece6f93c] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_17 [5665e479e81a] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_18 [196cf96b4fbc] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_19 [4f7ae11a2cdf] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_20 [de6d98c08137] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_21 [6ff8aed09388] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_22 [dcb713eb1f34] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_23 [3c2db03d3db9] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_24 [8b3c0436b87c] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_25 [e88abb69ef05] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_26 [3243ac0dd07e] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x__script__mutmut_27 [40d3991ca168] no tests: no test runs the packaged shell scripts through the CLI yet beyond the second review's environment; #25
+merge_train.cli.x_main__mutmut_38 [f3cea8c20fdd] no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
+merge_train.cli.x_main__mutmut_39 [9b34b1ef54ea] no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
+merge_train.cli.x_main__mutmut_40 [2aa9adf499b6] no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
+merge_train.cli.x_main__mutmut_41 [aba859276524] no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
+merge_train.cli.x_main__mutmut_42 [217454077a53] no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
+merge_train.cli.x_main__mutmut_43 [bf817c91ea65] no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
+merge_train.cli.x_main__mutmut_44 [1388f51c4a66] no tests: the CLI dispatcher's usage and exit codes aren't tested yet; #26
+merge_train.cli.x_self_test__mutmut_1 [f46854859862] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_2 [fd68e146553f] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_3 [d56c2e0a7c17] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_4 [6b88db9fe7d0] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_5 [22e9df580c93] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_6 [9c8f971144e2] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_7 [bf2efe28bfbe] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_8 [aae7fe28612c] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_9 [7c0bacf077f1] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_10 [82990fcfe6fd] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_11 [d7a8a55e88a2] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_12 [d8cb146f1074] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_13 [65daa6ecc896] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_14 [456ec4c3750b] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_15 [157c2d222573] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_16 [a3e0a8a53088] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_17 [ec97fc9f9bc2] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_18 [fe93f665216a] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_19 [d4c73e351549] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_20 [14cda152cb1d] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_21 [38e6c0689c7b] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_22 [3af6c07a7e75] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_23 [fb031e3f824b] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_24 [8894dd1d0cc6] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_25 [8080ec8469fe] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_26 [23a58d9ea934] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_27 [9ebde0056e48] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_28 [f59b4ff95b65] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_29 [768f251193fa] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_30 [c192c16f213f] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_31 [f3c70714b3a0] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_32 [9f15fb322932] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.cli.x_self_test__mutmut_33 [7fd740c98766] no tests: the self-test spawns uvx and pytest; no test runs it in-process yet; #27
+merge_train.config.xǁ_Sectionǁcheck_texts__mutmut_2 [1cce1ab78100] survived: a list-check mutant no test tells apart yet; #28
+merge_train.config.xǁ_Sectionǁnumber__mutmut_9 [e6652c04d3ce] survived: a bound in the whole-number check no test tells apart yet; #29
+merge_train.open_pr.x_git__mutmut_1 [e8ee79f70912] no tests: open-pr's git helper isn't tested yet; #30
+merge_train.open_pr.x_git__mutmut_11 [ee76150759b3] no tests: open-pr's git helper isn't tested yet; #30
+merge_train.open_pr.x_main__mutmut_97 [318b514a422b] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_98 [0ab4f2f1d596] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_99 [16362f0be6f2] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_100 [4045f33c8a83] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_101 [05cc5c06e34f] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_103 [832ce25e246e] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_104 [96befe94d11c] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_105 [a9640ce3b656] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_106 [80429b1f8779] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_107 [87afc387a477] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_108 [f6e3f3a335b6] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_109 [f55923253bc7] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_110 [f34b3aa8ae8c] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_111 [58443aa7dc02] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_112 [2b63b3647ee1] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_113 [05ab284cc7ef] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_114 [dde355f2f88c] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_115 [38faecd716ca] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_123 [b116a926dc2c] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_124 [6b26e29318d6] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_125 [d3c104357e7c] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_main__mutmut_126 [de6774c3f02c] survived: open-pr's main flow (gh pr create, labels, slot refusal output) is only partly asserted; #31
+merge_train.open_pr.x_parse_args__mutmut_7 [9ebf692d4713] survived: argparse help text and formatter: output nobody asserts yet; #32
+merge_train.open_pr.x_parse_args__mutmut_30 [eb09d01601fb] survived: argparse help text and formatter: output nobody asserts yet; #32
+merge_train.open_pr.x_parse_args__mutmut_32 [f288b2756d8b] survived: argparse help text and formatter: output nobody asserts yet; #32
+merge_train.open_pr.x_worktree__mutmut_3 [ec99e357dea6] survived: an absolute worktree path mutant no test tells apart yet; #33
+merge_train.train.x_await_coderabbit__mutmut_12 [5de586f6a0b1] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_13 [a07de15b39d7] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_14 [f073b7fdcedd] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_15 [d7d27b44f0d6] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_16 [742cad8b8715] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_17 [c973fc470e56] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_18 [6ff19079934e] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_19 [34724f12dd1f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_20 [08a5847f46e8] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_21 [13275df24551] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_22 [28649660b594] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_23 [296035c5bfb7] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_24 [55ca018a6db2] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_25 [26715fc84236] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_26 [d716157211fc] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_27 [5c746ba66467] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_28 [dc014722d170] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_29 [f0fb1daab00f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_30 [2cd371707710] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_31 [9035d83b9dc4] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_32 [286bb25a7e67] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_86 [9b89b9a7c439] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_87 [d4c1b6353f3c] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_88 [062a3b51a452] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_89 [5f7d871796b1] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_90 [0964e0c6b3e5] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_91 [1a39e42afb76] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_92 [1274ba51ceb6] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_93 [8d9a0d3c077f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_94 [7424a5561919] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_95 [06da027bc0ff] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_96 [8a9235a73647] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_97 [6d576275ae4a] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_98 [a7baece2ecc5] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_99 [8530f086b697] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_100 [a878016650b4] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_101 [2027c41876df] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_102 [a70b60374e2a] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_103 [cf4b02457b07] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_104 [ada3a602228b] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_105 [6ca9c37f9600] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_106 [8839ef22dc70] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_127 [fdde0a6e5351] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_clean_up__mutmut_40 [83e8891a46e3] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
+merge_train.train.x_clean_up__mutmut_41 [3e77191cbb3f] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
+merge_train.train.x_clean_up__mutmut_42 [14df85e45ea2] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
+merge_train.train.x_clean_up__mutmut_53 [9ff8d21a7acd] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
+merge_train.train.x_clean_up__mutmut_63 [1f6e48f42170] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
+merge_train.train.x_clean_up__mutmut_64 [a228e63acf73] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
+merge_train.train.x_clean_up__mutmut_65 [7fd2cc2ab463] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
+merge_train.train.x_git__mutmut_1 [5880204f50a3] survived: a git() keyword argument no test tells apart yet; #37
+merge_train.train.x_land__mutmut_1 [06124c1e4ffb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_6 [33623a569487] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_178 [4d081005303b] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_259 [eda09b4f8b50] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_260 [ba6878739edc] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_262 [ea806ec73831] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_314 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_316 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_318 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_319 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_320 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_321 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_322 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_323 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_391 [c96e62e50a7e] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land_one__mutmut_64 [a4115447a56c] survived: the after-merge receipt's fields aren't all asserted; #40
+merge_train.train.x_main__mutmut_1 [c729a2a087f1] no tests: the train's command line isn't tested in-process yet; #41
+merge_train.train.x_main__mutmut_2 [76a0d4259e92] no tests: the train's command line isn't tested in-process yet; #41
+merge_train.train.x_main__mutmut_3 [49a24e6f6444] no tests: the train's command line isn't tested in-process yet; #41
+merge_train.train.x_main__mutmut_4 [839a75e46f61] no tests: the train's command line isn't tested in-process yet; #41
+merge_train.train.x_main__mutmut_5 [176ddc2c0819] no tests: the train's command line isn't tested in-process yet; #41
+merge_train.train.x_merge_async__mutmut_49 [0d6221a21847] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_50 [ecfce5162a73] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_51 [a9e0ecd32e4d] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_52 [d80b61e6eec2] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_53 [d0f132822ba1] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_54 [28b39cb88c4f] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_55 [14cc8cbd58ee] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_56 [c7214fb1a6ea] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_57 [9770e0df41a2] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_58 [39472551a21f] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_59 [76186a9213a4] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_60 [2786378cb864] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_61 [758353a57a7f] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_62 [f961e0eab7cf] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_merge_async__mutmut_63 [9a6ce1eae6c3] no tests: no test drives the by-hand auto-merge path yet; #42
+merge_train.train.x_pr_dropped__mutmut_1 [a517ad6c51ae] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_9 [199e390a03bc] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_12 [ab85ae8e5ab9] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_13 [00325648013e] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_14 [45f1f6c82c47] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_15 [7e2327d73123] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_16 [6940d041efa2] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_17 [96d0c7f37bde] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_18 [c71db84e2c04] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_19 [2ea37bc3d434] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_20 [23df94a135b8] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_pr_dropped__mutmut_21 [d5f640784973] no tests: no test drives a PR run GitHub dropped yet; #43
+merge_train.train.x_quick_ci_locked__mutmut_13 [17e7095ada75] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
+merge_train.train.x_quick_ci_locked__mutmut_14 [18bca3c373e4] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
+merge_train.train.x_quick_ci_locked__mutmut_15 [a124d649346c] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
+merge_train.train.x_quick_ci_locked__mutmut_16 [6ec6fde7b8f8] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
+merge_train.train.x_quick_ci_locked__mutmut_25 [b8d5b8be48a4] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
+merge_train.train.x_quick_ci_locked__mutmut_40 [c833f32ad899] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
+merge_train.train.x_required_checks_passed__mutmut_3 [a6991d056151] survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
+merge_train.train.x_required_checks_passed__mutmut_10 [eaad36c0d0e1] survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
+merge_train.train.x_required_checks_passed__mutmut_11 [f24cc7eeceee] survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
+merge_train.train.x_required_checks_passed__mutmut_12 [3269fc60b01d] survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
+merge_train.train.x_required_checks_passed__mutmut_13 [e5f430ee2c0c] survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
+merge_train.train.x_required_checks_passed__mutmut_14 [3d3ef119fde7] survived: the subprocess keyword arguments of gh pr checks --required aren't asserted; #45
+merge_train.train.x_rerun_dropped__mutmut_98 [b8f8cb605ad4] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
+merge_train.train.x_rerun_dropped__mutmut_99 [ab61e08dd180] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
+merge_train.train.x_rerun_dropped__mutmut_101 [9fffdf0f19e0] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
+merge_train.train.x_run__mutmut_1 [89e3e04e4f11] survived: a run() keyword argument no test tells apart yet; #47
+merge_train.train.x_run_batch__mutmut_1 [76a66f3078ab] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_2 [a24929ffb4e2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_3 [bea7b4265663] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_4 [d61b49ba13dd] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_5 [b9b9ce8f5fcf] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_6 [34274f0cce57] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_7 [d3c208abb300] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_8 [546d96cdf3c2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_9 [ee2876eef298] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_10 [9791e27f62a0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_11 [87d84a5c549f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_12 [762755955162] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_13 [cdff5bd0e9f0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_14 [2a2d9927f560] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_15 [22f164821247] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_16 [5a2a23419c58] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_17 [733112c06320] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_77 [b28ce01e07fb] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_78 [e66be18d9b8c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_79 [56cabaed43f7] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_80 [84aa3e5f4f58] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_81 [de2792350b36] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_82 [d1c67f5d1a96] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_87 [5be737ab314c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_88 [18ce9dc6317f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_89 [b63255bb8e69] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_90 [b47efcfffcaf] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_91 [aea662c19bdc] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_97 [047742b4cf31] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_98 [6bd9a693d6ef] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_99 [c3423daa5dfb] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_100 [724dfd8dd22c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_101 [9679a03ad5d4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_102 [22ece99d7d61] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_103 [e43ccc03b849] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_104 [201c21fc003f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_105 [fe9ef6a49a6a] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_106 [8adec9cda649] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_164 [263454395c26] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_165 [09186b0c03b2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_166 [bd360a8088da] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_167 [4228a8a13f50] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_168 [53f779f5840b] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_169 [4ca70a108a6b] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_170 [d5c47e206071] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_171 [bb2ca4194288] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_172 [9a62ef99cbc4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_173 [52525a32e185] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_174 [569022762e87] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_175 [f24fd9e8e2e4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_176 [d0c9e176f454] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_177 [319a0901c371] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_178 [4a0d31e8de68] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_179 [df115b50503a] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_180 [a9049605208c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_181 [aa304ef06bd5] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_182 [2cd0143f5ac6] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_183 [d211db4411b0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_184 [3412d9eb8209] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.xǁConflictǁ__init____mutmut_1 [08e6d3c97587] survived: the conflict's message text isn't asserted; #50
+merge_train.train.xǁGitHubBatchǁci__mutmut_70 [b7b2f9a76e4a] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_119 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_123 [446fe88ae707] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_124 [6dd63988bbde] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_125 [4d0a0bc94898] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_127 [0dad58e56099] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_128 [1e893b7124e9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_129 [58e55cd36bb5] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_130 [7eb304e17fe2] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_131 [1585355aceff] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_132 [6df4718c27c9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_133 [332ae448ed00] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_134 [cf3179089ebc] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_135 [75b4b937a7ad] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_136 [1dd1d652833c] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_137 [e5b4b0b56b22] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁland_single__mutmut_4 [bb0601b89a4c] no tests: no test lands a single member through the batch ops yet; #52
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_1 [53a27ac894fb] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_2 [0a15f7e1956f] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_3 [cf85b1d7979b] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_4 [3e02e05b48a0] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_5 [5fa3e563bf54] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_6 [2cd22073e8ea] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_7 [b3a01bca77c2] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_8 [018a414ddafa] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_9 [8a982bf76ce5] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_10 [ecb63d31d933] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_11 [bf529fe9da9c] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_12 [ede078b1ea5a] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_13 [37156021f66d] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_14 [35621b58b846] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_15 [172e080beb23] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_16 [6f9a66382dd5] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_17 [b5c2321de9c4] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_18 [ed8088c9c355] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_19 [2a4c7609098f] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_20 [56e1b4a0dbea] no tests: no test reads a member's lanes through the changed-paths command yet; #53
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_19 [652af17b26c6] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_21 [31825804277c] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_22 [40482b4b79f0] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_23 [6c8d16eb593a] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_24 [37968fe3297a] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_25 [de54b06d7486] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁListenerǁ__enter____mutmut_6 [eefce0e4ff53] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
+merge_train.train.xǁListenerǁ__enter____mutmut_8 [ba3d3bbd5184] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
+merge_train.train.xǁListenerǁ__enter____mutmut_9 [cdf39eed0cf5] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
+merge_train.train.xǁListenerǁ__enter____mutmut_10 [1f992c5c9d86] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
+merge_train.train.xǁListenerǁ__enter____mutmut_11 [fc6de2d5cb70] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
+merge_train.verify.x_git__mutmut_1 [376672aeeac6] no tests: verify's git helper isn't tested yet; #56
+merge_train.verify.x_git__mutmut_11 [47c3f85c29e4] no tests: verify's git helper isn't tested yet; #56
+merge_train.verify.x_guard__mutmut_142 [c5e63d2c957a] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_143 [8ce4718c127e] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_144 [219dd474253a] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_145 [3a984688929c] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_146 [41b442248d42] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_147 [a02ddd6966f0] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_148 [f52e38976a96] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_149 [1e658c2026b0] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_150 [7cf86b476f56] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_151 [083019a10584] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_152 [41fb05c0a727] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_153 [f34ec3ab4c19] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_154 [90b83b652399] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_155 [696642eb8f7e] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_156 [2175bb2aa4b6] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_157 [591dee7d8093] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_158 [9695d8fc1c81] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_159 [52f9efc310e0] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_160 [3aee3aa0f644] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_196 [de452402b69d] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_197 [1f5a900ebaf5] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_guard__mutmut_198 [919caf9108d8] no tests: no test drives verify's guard against a real worktree yet; #57
+merge_train.verify.x_main__mutmut_16 [7581be0cd18c] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_main__mutmut_17 [83e054078ce8] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_main__mutmut_18 [457c36c62cfe] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_main__mutmut_19 [446e0826be8d] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_main__mutmut_20 [708dd39e29d0] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_main__mutmut_21 [b3f189dfce0a] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_main__mutmut_69 [dc6fef8cfa0f] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_main__mutmut_70 [859da5564005] no tests: verify's command line isn't tested yet; #58
+merge_train.verify.x_pr_size__mutmut_8 [6af7f41d415c] no tests: verify's PR-size check isn't tested yet; #59
+merge_train.verify.x_pr_size__mutmut_15 [63db20a6b74d] no tests: verify's PR-size check isn't tested yet; #59
+merge_train.verify.x_pr_size__mutmut_16 [792125acd62f] no tests: verify's PR-size check isn't tested yet; #59
+merge_train.verify.x_pr_size__mutmut_17 [582a01bdaefd] no tests: verify's PR-size check isn't tested yet; #59
+merge_train.verify.x_pr_size__mutmut_18 [ebb59b9f7df1] no tests: verify's PR-size check isn't tested yet; #59
+merge_train.verify.x_pr_size__mutmut_19 [7f6a34526ba9] no tests: verify's PR-size check isn't tested yet; #59
+merge_train.verify.x_pr_size__mutmut_20 [adb38cd8d0ac] no tests: verify's PR-size check isn't tested yet; #59
+merge_train.verify.x_recipe__mutmut_6 [313d94001cf9] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_recipe__mutmut_14 [a0fbb826d5ec] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_recipe__mutmut_15 [54d9a3b746e3] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_recipe__mutmut_16 [e39c93dad204] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_recipe__mutmut_17 [0504d54d8dcf] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_recipe__mutmut_18 [eb79106f49d8] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_recipe__mutmut_19 [717d2afb12d9] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_recipe__mutmut_20 [85e3f42f98dc] no tests: verify's recipe runner isn't tested yet; #60
+merge_train.verify.x_verify__mutmut_148 [a4221ebedf84] no tests: verify's top-level check isn't tested yet; #61
+merge_train.verify.x_verify__mutmut_149 [f3f20fd05219] no tests: verify's top-level check isn't tested yet; #61
+merge_train.verify.x_verify__mutmut_395 [7c220486fbbd] no tests: verify's top-level check isn't tested yet; #61
+merge_train.verify.x_verify__mutmut_396 [dced42409916] no tests: verify's top-level check isn't tested yet; #61
+merge_train.verify.x_verify__mutmut_397 [f185da98df37] no tests: verify's top-level check isn't tested yet; #61
+merge_train.verify.x_verify__mutmut_398 [0d033c4070ac] no tests: verify's top-level check isn't tested yet; #61
+merge_train.verify.x_verify__mutmut_399 [9be5117f7e9b] no tests: verify's top-level check isn't tested yet; #61

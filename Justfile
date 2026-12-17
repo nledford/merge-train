@@ -83,6 +83,28 @@ mutants base="origin/main" *args:
 mutants-full *args:
     uv run python scripts/mutation_gate.py --full "$@"
 
+# Mutation testing on every mutant mutants-baseline.txt lists, across the
+# whole package: fails when a listed one is caught now (remove its entry) or
+# no longer exists, so the baseline only shrinks even where no pull request
+# changes a line. The weekly `Mutation baseline` workflow runs it. Further
+# arguments go to `mutmut run` (`--max-children 4`).
+mutants-baseline *args:
+    uv run python scripts/mutation_gate.py --baseline "$@"
+
+# Rewrites mutants-baseline.txt's names to the working tree's mutmut names,
+# matched by each entry's fingerprint: an edit to a function renumbers its
+# mutants, and the gate prints the entries it reads as `renamed`. Order,
+# fingerprints and reasons stay; an entry matching no mutant is printed.
+mutants-rekey:
+    uv run python scripts/mutation_gate.py --rekey
+
+# Sets each mutants-baseline.txt entry's fingerprint from the mutant its name
+# means at git revision `rev` (the working tree without one), where the names
+# are valid: how the baseline got its fingerprints, and the repair for an
+# entry listed without one. Prints the entries left ambiguous.
+mutants-fingerprint *rev:
+    uv run python scripts/mutation_gate.py --fingerprint-baseline "$@"
+
 # Checks that a behavior branch's first commit after `base` is a `test:`
 # commit whose tests fail at run time, and that every later `feat:`/`fix:`
 # commit changing src/merge_train/ (outside its tests) comes right after a red
