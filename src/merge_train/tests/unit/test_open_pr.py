@@ -42,7 +42,7 @@ class Faked:
 
     def run(self, args, **_) -> subprocess.CompletedProcess:
         self.calls.append(tuple(args))
-        out = self.push_output if "push" in args else "https://github.com/nledford/Ladderback/pull/9"
+        out = self.push_output if "push" in args else "https://github.com/example/example/pull/9"
         return subprocess.CompletedProcess(args, 0, out, "")
 
     def main(self, *extra: str) -> int:
@@ -82,7 +82,7 @@ def test_a_free_slot_checks_the_title_pushes_then_opens_a_draft(faked: Faked) ->
         ("just", "check-pr-title", "feat: open it"),
         ("git", "-C", str(faked.wt), "push", "-u", "origin", "HEAD"),
         (
-            "gh", "pr", "create", "--repo", "nledford/Ladderback", "--draft", "--title", "feat: open it", "--body-file", str(faked.body.resolve()),
+            "gh", "pr", "create", "--repo", "example/example", "--draft", "--title", "feat: open it", "--body-file", str(faked.body.resolve()),
             "--milestone", "0.9.0", "--label", "behaviour", "--label", "security",
         ),
     ]  # fmt: skip

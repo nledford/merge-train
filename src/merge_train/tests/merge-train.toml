@@ -1,10 +1,12 @@
-# The test suite's configuration: Ladderback's values (the project the
-# train was built for). The conftest copies it into an empty temporary
-# folder, its root ("."), so no test reaches a real checkout or state.
+# The test suite's configuration: Ladderback's check and gate values (the
+# project the train was built for) under a repository that doesn't exist,
+# so a gh call no test fakes can't act on a real one. The conftest copies it
+# into an empty temporary folder, its root ("."), so no test reaches a real
+# checkout or state.
 
 [repository]
-owner = "nledford"
-name = "Ladderback"
+owner = "example"
+name = "example"
 base_branch = "main"
 
 [paths]
