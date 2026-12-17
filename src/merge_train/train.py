@@ -505,8 +505,8 @@ def runner_seconds(jobs: list[dict]) -> float:
         if not isinstance(started, str) or not isinstance(completed, str):
             continue
         try:
-            start = datetime.fromisoformat(started.replace("Z", "+00:00"))
-            end = datetime.fromisoformat(completed.replace("Z", "+00:00"))
+            start = datetime.fromisoformat(started)
+            end = datetime.fromisoformat(completed)
         except ValueError:
             continue
         if start.tzinfo is None:
