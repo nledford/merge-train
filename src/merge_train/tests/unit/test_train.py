@@ -1038,6 +1038,12 @@ def test_a_job_whose_times_dont_parse_makes_the_cost_a_lower_bound(monkeypatch: 
     assert ops.drop("train/x") == train.RunCost(60.0, False)
 
 
+def test_a_failed_git_call_stops_unless_told_not_to(tmp_path: Path) -> None:
+    with pytest.raises(Stop, match="`git rev-parse no-such-ref` failed"):
+        train.git("rev-parse", "no-such-ref", cwd=tmp_path)
+    assert train.git("rev-parse", "no-such-ref", cwd=tmp_path, check=False).returncode != 0
+
+
 def test_finishing_a_run_without_its_optional_jobs_drops_it_and_returns_its_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
