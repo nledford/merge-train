@@ -213,7 +213,7 @@ def batch(world: World, numbers: list[int]) -> tuple[Receipt, GitHubBatch]:
     try:
         land_batch([world.member(n) for n in numbers], [], ops, receipt)
     finally:
-        ops.close()
+        ops.close(receipt)
     return receipt, ops
 
 
