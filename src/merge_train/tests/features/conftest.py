@@ -381,6 +381,8 @@ def _single(outcome: Outcome, number: int) -> None:
 @then("the batch was built twice, the second time on the new main")
 def _rebuilt(outcome: Outcome) -> None:
     assert [base for base, _ in landed(outcome).builds] == ["m1", "m2"]
+
+
 @given(parsers.re(r"a dry-run batch of PRs (?P<text>.+)"))
 def _dry_run_batch(outcome: Outcome, text: str) -> None:
     outcome.batch = numbers(text)

@@ -34,6 +34,11 @@ parked = "parked"
 # before it joins a batch.
 behavior = "behavior"
 
+# During rollout, invoke `merge-train run --batch --dry-run`; the receipt in
+# state/receipts records the serial baseline, batch plan, changed-path lanes,
+# dispatch check split and runner time. Compare a week's receipts with the
+# serial train before omitting `--dry-run`.
+
 [reviewers]
 # CodeRabbit's GitHub login: its findings stop the train, and
 # `merge-train run --coderabbit` asks it with "@<login> review".

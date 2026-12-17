@@ -9,7 +9,7 @@ Lands a GitHub repository's pull requests one at a time, or in batches of up to 
 - a merge is pinned to the tested head, and main's tree must equal the tested tree after it;
 - at most a configured number of open PRs count (parked ones don't), and reviews and failed checks are said once.
 
-A batch squashes its PRs onto main in a worktree, runs the local gate and a dispatched CI run on the combined tree, then merges each PR pinned to its tested head; main moving meanwhile rebuilds and retests, and a red batch retests one PR alone. Each batch leaves a JSON receipt.
+A batch squashes its PRs onto main in a worktree, runs the local gate and a dispatched CI run on the combined tree, then merges each PR pinned to its tested head; main moving meanwhile rebuilds and retests, and a red batch retests one PR alone. Each batch leaves a JSON receipt. Run `merge-train run --batch --dry-run PR...` during the soak period: it performs the local build only and writes an audit receipt without pushing, dispatching, or merging.
 
 ## Install
 
@@ -52,6 +52,8 @@ The file is checked once at start: an unknown key, a wrong type or a check named
 |`merge-train cr-wait wait` / `limited FILE`|Waits for a free CodeRabbit review; tells a rate-limited one|
 |`merge-train review WORKTREE CONTEXT [BASE]`|CodeRabbit's local review and, with `SECOND_REVIEW=1`, the second review|
 |`merge-train second-review WORKTREE BASE CONTEXT [MODEL] [CAP]`|A second adversarial review by another model, through `omp`|
+
+The dry-run receipt's `comparison` records the same PR order as a serial baseline and the batch's planned action for every PR. Each local attempt records the combined tree's changed-path lanes, which is the evidence to compare with the members' pull-request runs; live dispatch attempts also record required versus non-gating checks and `runner_seconds` plus its per-PR allocation. Keep one receipt per queue during the soak and compare the batch decisions with the serial train before removing `--dry-run`.
 
 Every progress line starts with the command's name (`train: `); `train: STOP` means it stopped and the rest didn't run. `python -m merge_train …` works the same way.
 

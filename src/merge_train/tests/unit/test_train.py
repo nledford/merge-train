@@ -30,6 +30,8 @@ from merge_train.config import Config
 from merge_train.train import (
     REQUIRED_FALLBACK,
     BisectVerdict,
+    Built,
+    CIResult,
     CIVerdict,
     Conflict,
     Gate,
@@ -42,6 +44,7 @@ from merge_train.train import (
     Review,
     Stop,
     Wait,
+    attempt_record,
     batch_refusals,
     bisect_candidate,
     bisect_verdict,
@@ -780,6 +783,21 @@ def test_runner_seconds_counts_only_completed_runner_time() -> None:
         {"started_at": "not-a-time", "completed_at": "2026-12-17T10:05:00Z"},
     ]
     assert train.runner_seconds(jobs) == 150.0
+
+
+def test_batch_attempt_records_dispatch_split_and_runner_cost() -> None:
+    member = Member(1, "title", H, "feature")
+    built = Built("base", (("commit", "tree"),))
+    result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch", runner_seconds=90.0)
+
+    record = attempt_record("batch", [member], built, result, {"Pull request title"}, {"ui": "true"})
+
+    assert record["ci_event"] == "workflow_dispatch"
+    assert record["gated_on_dispatch"] == sorted(REQUIRED_FALLBACK - {"Pull request title"})
+    assert record["not_gated_on_dispatch"] == ["Pull request title"]
+    assert record["lanes"] == {"ui": "true"}
+    assert record["runner_seconds"] == 90.0
+    assert record["runner_seconds_per_pr"] == 90.0
 
 
 def test_batch_arguments() -> None:

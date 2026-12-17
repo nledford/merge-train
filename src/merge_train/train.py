@@ -86,7 +86,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
@@ -495,6 +495,28 @@ def rate_limited_for(pr: dict, asked: str) -> int | None:
 def lanes(out: str) -> dict[str, str]:
     """`scripts/changed-paths.sh`'s `key=value` lines, as CI reads them."""
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def runner_seconds(jobs: list[dict]) -> float:
+    """Total billable runner time in completed jobs, excluding queue time."""
+    total = 0.0
+    for job in jobs:
+        started, completed = job.get("started_at"), job.get("completed_at")
+        if not isinstance(started, str) or not isinstance(completed, str):
+            continue
+        try:
+            start = datetime.fromisoformat(started.replace("Z", "+00:00"))
+            end = datetime.fromisoformat(completed.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=UTC)
+        seconds = (end - start).total_seconds()
+        if seconds > 0:
+            total += seconds
+    return total
 
 
 class MainCI(enum.Enum):
@@ -1491,6 +1513,7 @@ class CIResult:
     branch: str = ""
     failed: tuple[str, ...] = ()
     why: str = ""
+    runner_seconds: float = 0.0
 
     @property
     def green(self) -> bool:
@@ -1739,6 +1762,7 @@ class Receipt:
             "prs": [],
             "batch": [],
             "single": [],
+            "comparison": None,
             "attempts": [],
             "bisect": None,
             "merges": [],
@@ -1766,7 +1790,14 @@ class Receipt:
         self.write()
 
 
-def attempt_record(kind: str, members: list[Member], built: Built, result: CIResult | None, not_gated) -> dict:
+def attempt_record(
+    kind: str,
+    members: list[Member],
+    built: Built,
+    result: CIResult | None,
+    not_gated,
+    lanes_: dict[str, str] | None = None,
+) -> dict:
     return {
         "kind": kind,
         "prs": [m.number for m in members],
@@ -1782,7 +1813,12 @@ def attempt_record(kind: str, members: list[Member], built: Built, result: CIRes
         "result": result.verdict.value if result else "dry-run",
         "failed_jobs": list(result.failed) if result else [],
         "why": result.why if result else "",
+        "ci_event": "workflow_dispatch",
+        "gated_on_dispatch": sorted(REQUIRED_FALLBACK - set(not_gated)),
         "not_gated_on_dispatch": sorted(not_gated),
+        "lanes": dict(sorted((lanes_ or {}).items())),
+        "runner_seconds": result.runner_seconds if result else None,
+        "runner_seconds_per_pr": (result.runner_seconds / len(members) if result and members else None),
     }
 
 
@@ -1798,12 +1834,12 @@ def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Bui
         base = ops.main_head()
         ops.await_main(base, members[0].number)
         built = ops.build(base, members)
-        ops.local_checks(built, members)
+        lanes_ = ops.local_checks(built, members) or {}
         if ops.dry_run:
-            receipt.append("attempts", attempt_record(kind, members, built, None, not_gated))
+            receipt.append("attempts", attempt_record(kind, members, built, None, not_gated, lanes_))
             return built, None
         result = ops.ci(built, members)
-        receipt.append("attempts", attempt_record(kind, members, built, result, not_gated))
+        receipt.append("attempts", attempt_record(kind, members, built, result, not_gated, lanes_))
         if result.verdict is CIVerdict.RED:
             ops.finish(result, wait_optional=False)
             return built, result
@@ -1919,7 +1955,19 @@ def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt)
     """Land `batch` as one tested tree, then each of `single` on its own. A
     conflict while building shrinks the batch (the rest lands singly); a red
     batch is bisected and stops the train."""
-    order = {m.number: i for i, m in enumerate([*batch, *single])}
+    original = [*batch, *single]
+    order = {m.number: i for i, m in enumerate(original)}
+
+    def record_comparison() -> None:
+        receipt.update(
+            comparison={
+                "baseline": "serial",
+                "serial": [{"pr": m.number, "action": "single"} for m in original],
+                "batch": [{"pr": m.number, "action": "batch" if m in batch else "single"} for m in original],
+            }
+        )
+
+    record_comparison()
     while batch:
         try:
             built, result = settle(batch, ops, receipt, "batch")
@@ -1927,6 +1975,7 @@ def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt)
             batch, rest = split_on_conflict(batch, conflict.index)
             single = sorted([*rest, *single], key=lambda m: order[m.number])
             receipt.update(batch=[m.number for m in batch], single=[m.number for m in single])
+            record_comparison()
             say(f"{conflict}; {len(rest)} PR(s) fall back to landing singly")
             continue
         if result is None:
@@ -2146,7 +2195,7 @@ class GitHubBatch:
         say(f"built {' '.join(f'#{m.number}' for m in members)} on {base[:9]}: tree {built.tree[:9]}")
         return built
 
-    def local_checks(self, built: Built, members: list[Member]) -> None:
+    def local_checks(self, built: Built, members: list[Member]) -> dict[str, str]:
         target_env(BATCH_WT)
         label = "batch-" + "-".join(str(m.number) for m in members)
         lane = changed_lanes(BATCH_WT, built.base, "HEAD")
@@ -2154,6 +2203,7 @@ class GitHubBatch:
             docs_checks(BATCH_WT, label)
         else:
             quick_ci(BATCH_WT, label)
+        return lane
 
     def new_branch(self) -> str:
         name = f"train/{datetime.now():%Y%m%d-%H%M}"
@@ -2188,19 +2238,30 @@ class GitHubBatch:
             got = read_jobs(view, gated) if isinstance(view, dict) else None
             if got is not None:
                 jobs, verdict = got
+                used = runner_seconds(jobs)
                 extra = sorted({j.get("name") or "?" for j in jobs if (j.get("name") or "").startswith(DISPATCH_ONLY)})
                 if extra:
                     say_once(built.commit, f"run {run_id} also started {', '.join(extra)}; canceled with the run")
                 if verdict.dropped:
                     why = f"GitHub never started {', '.join(verdict.dropped)}"
-                    return CIResult(CIVerdict.ABANDONED, run_id, branch, why=why)
+                    return CIResult(CIVerdict.ABANDONED, run_id, branch, why=why, runner_seconds=used)
                 if verdict.ci is MainCI.GREEN:
-                    return CIResult(CIVerdict.GREEN, run_id, branch)
+                    return CIResult(CIVerdict.GREEN, run_id, branch, runner_seconds=used)
                 if verdict.ci is MainCI.RED:
-                    return CIResult(CIVerdict.RED, run_id, branch, failing_jobs(jobs, gated))
+                    return CIResult(
+                        CIVerdict.RED,
+                        run_id,
+                        branch,
+                        failed=failing_jobs(jobs, gated),
+                        runner_seconds=used,
+                    )
                 if view.get("status") == "completed":
                     return CIResult(
-                        CIVerdict.ABANDONED, run_id, branch, why="the run ended with no verdict on the required jobs"
+                        CIVerdict.ABANDONED,
+                        run_id,
+                        branch,
+                        why="the run ended with no verdict on the required jobs",
+                        runner_seconds=used,
                     )
             if time.monotonic() > deadline:
                 return CIResult(CIVerdict.ABANDONED, run_id, branch, why=f"no verdict in {CI_REPORT_S // 3600} h")
