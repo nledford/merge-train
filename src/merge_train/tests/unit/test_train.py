@@ -840,6 +840,39 @@ def test_optional_jobs_extend_the_recorded_runner_time(monkeypatch: pytest.Monke
     assert summary["runner_seconds"] == 120.0
 
 
+def test_batch_ci_keeps_runner_time_when_no_verdict_arrives(monkeypatch: pytest.MonkeyPatch) -> None:
+    ops = train.GitHubBatch(dry_run=False)
+    monkeypatch.setattr(ops, "new_branch", lambda: "train/x")
+    monkeypatch.setattr(ops, "find_run", lambda branch, commit: {"databaseId": 7})
+    monkeypatch.setattr(train, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(
+        train,
+        "git",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    jobs = [
+        {
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-12-17T10:00:00Z",
+            "completed_at": "2026-12-17T10:01:00Z",
+        }
+    ]
+    monkeypatch.setattr(train, "read_retrying", lambda what, read: {"status": "in_progress"})
+    monkeypatch.setattr(
+        train,
+        "read_jobs",
+        lambda run, required: (jobs, train.JobsVerdict(MainCI.PENDING)),
+    )
+    monkeypatch.setattr(train, "CI_REPORT_S", 0)
+
+    result = ops.ci(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
+
+    assert result.verdict is CIVerdict.ABANDONED
+    assert result.runner_seconds == 60.0
+
+
 def test_batch_arguments() -> None:
     assert parse_batch(["2401", "#2402"]) == [2401, 2402]
     assert parse_batch(["1"]) == [1]
