@@ -179,6 +179,12 @@ def _path(base: Path, text: str) -> Path:
     return path if path.is_absolute() else (base / path).resolve()
 
 
+def _path_from_root(root: Path, text: str) -> Path:
+    """Resolve a configured path lexically, preserving symlink aliases in root."""
+    path = Path(text).expanduser()
+    return path if path.is_absolute() else Path(os.path.abspath(root / path))
+
+
 def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> Config:
     """Check `data` (a parsed `merge-train.toml`) and build the configuration.
     Relative paths resolve against the file's folder for `root`, and against
@@ -200,8 +206,8 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
 
     paths = _Section(source, data, "paths")
     root = _path(source.parent, paths.text("root"))
-    worktrees = _path(root, paths.text("worktrees", ".worktrees"))
-    state_dir = _path(root, paths.text("state_dir", str(worktrees / "merge-train")))
+    worktrees = _path_from_root(root, paths.text("worktrees", ".worktrees"))
+    state_dir = _path_from_root(root, paths.text("state_dir", str(worktrees / "merge-train")))
     paths.done()
     if env.get("TRAIN_STATE_DIR"):
         state_dir = Path(env["TRAIN_STATE_DIR"]).expanduser().resolve()

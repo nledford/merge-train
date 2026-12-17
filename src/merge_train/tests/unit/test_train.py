@@ -786,6 +786,7 @@ def test_runner_seconds_counts_completed_time_and_skips_bad_timestamps() -> None
         {"started_at": "2026-12-17T10:09:00Z", "completed_at": "2026-12-17T10:10:00"},
         {"started_at": "2026-12-17T10:00:00+02:00", "completed_at": "2026-12-17T10:01:00Z"},
         {"started_at": "2026-12-17T10:11:00Z", "completed_at": "2026-12-17T10:11:00.500000Z"},
+        {"started_at": "2026-12-17T10:12:00Z", "completed_at": "2026-12-17T10:12:00Z"},
     ]
     assert train.runner_seconds(jobs) == 7540.5
 
@@ -813,6 +814,7 @@ def test_batch_attempt_records_dispatch_split_and_runner_cost() -> None:
 
 def test_receipt_updates_runner_cost_without_members(tmp_path: Path) -> None:
     receipt = Receipt(tmp_path / "receipt.json", {})
+    assert receipt.data["comparison"] is None
     receipt.append("attempts", {"run_id": 7, "prs": [], "runner_seconds": 10.0})
 
     receipt.update_attempt(7, 40.0)
@@ -882,6 +884,7 @@ def test_optional_jobs_report_unreadable_jobs(monkeypatch: pytest.MonkeyPatch) -
 
 def test_batch_local_gate_failure_retains_lane_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
     ops = train.GitHubBatch(dry_run=False)
+    assert ops.last_lanes == {}
     lanes_ = {"docs-only": "false", "ui": "true"}
     monkeypatch.setattr(train, "target_env", lambda wt: None)
     monkeypatch.setattr(train, "changed_lanes", lambda wt, base, head: lanes_)
@@ -1000,11 +1003,15 @@ def test_batch_ci_keeps_runner_time_when_no_verdict_arrives(monkeypatch: pytest.
         "read_jobs",
         lambda run, required: (jobs, train.JobsVerdict(MainCI.PENDING)),
     )
-    monkeypatch.setattr(train, "CI_REPORT_S", 0)
+    monkeypatch.setattr(train, "CI_REPORT_S", 7200)
+    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 7201.0)).__next__)
 
     result = ops.ci(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
 
     assert result.verdict is CIVerdict.ABANDONED
+    assert result.run_id == 7
+    assert result.branch == "train/x"
+    assert result.why == "no verdict in 2 h"
     assert result.runner_seconds == 60.0
 
 
@@ -1134,6 +1141,7 @@ def test_finishing_a_batch_updates_attempt_cost_and_optional_receipt(receipt: Re
 
 def test_a_green_batch_merges_in_order_and_gates_only_its_last_commit(receipt: Receipt) -> None:
     ops = FakeOps([G])
+    ops.combined_lanes = {"docs-only": "false", "ui": "true"}
     land_batch(_members(1, 2), [], ops, receipt)
     assert ops.merged == [1, 2]
     data = train.json.loads(receipt.path.read_text())
@@ -1142,6 +1150,9 @@ def test_a_green_batch_merges_in_order_and_gates_only_its_last_commit(receipt: R
     assert data["ungated"] == [{"pr": 1, "commit": "sq1", "why": train.UNGATED}]
     assert [m["verdict"] for m in data["merges"]] == ["ok", "ok"]
     assert data["attempts"][0]["combined_tree"] == "t1+2@m1"
+    assert data["attempts"][0]["kind"] == "batch"
+    assert data["attempts"][0]["lanes"] == {"docs-only": "false", "ui": "true"}
+    assert data["attempts"][0]["not_gated_on_dispatch"] == sorted(train.dispatch_required(REQUIRED_FALLBACK)[1])
     assert ops.finished == [(1, True)]
 
 
@@ -1276,7 +1287,54 @@ def test_a_red_batch_whose_first_pr_fails_alone_merges_nothing(receipt: Receipt)
     assert receipt.data["bisect"]["culprit"] == 1
 
 
-def test_a_dry_run_dispatches_and_merges_nothing(receipt: Receipt) -> None:
+def test_settle_records_lane_evidence_after_local_gate_failure(receipt: Receipt) -> None:
+    ops = FakeOps([], lanes_={"docs-only": "false", "ui": "true"})
+    ops.combined_lanes = {"docs-only": "false", "ui": "true"}
+    ops.fail_local = True
+    with pytest.raises(Stop, match="local batch gate failed"):
+        train.settle(_members(1, 2), ops, receipt, "batch")
+    attempt = receipt.data["attempts"][0]
+    assert attempt["kind"] == "batch"
+    assert attempt["result"] == "local-gate-failed"
+    assert attempt["ci_event"] == "not-run"
+    assert attempt["lanes"] == {"docs-only": "false", "ui": "true"}
+    assert ops.runs == 0
+
+
+def test_settle_records_local_gate_failure_without_lane_attribute(receipt: Receipt) -> None:
+    ops = FakeOps([])
+    del ops.last_lanes
+
+    def fail_local(built, members):
+        raise Stop("local batch gate failed")
+
+    ops.local_checks = fail_local
+    with pytest.raises(Stop, match="local batch gate failed"):
+        train.settle(_members(1, 2), ops, receipt, "batch")
+    assert receipt.data["attempts"][0]["lanes"] == {}
+
+
+def test_batch_ci_with_unreadable_jobs_reports_zero_runner_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    ops = train.GitHubBatch(dry_run=False)
+    monkeypatch.setattr(ops, "new_branch", lambda: "train/x")
+    monkeypatch.setattr(ops, "find_run", lambda branch, commit: {"databaseId": 7})
+    monkeypatch.setattr(train, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(
+        train,
+        "git",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    monkeypatch.setattr(train, "read_retrying", lambda what, read: {"status": "in_progress"})
+    monkeypatch.setattr(train, "read_jobs", lambda run, required: None)
+    monkeypatch.setattr(train, "CI_REPORT_S", 0)
+    result = ops.ci(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
+    assert result.verdict is CIVerdict.ABANDONED
+    assert result.run_id == 7
+    assert result.branch == "train/x"
+    assert result.runner_seconds == 0.0
+
+
+def test_a_dry_run_dispatches_and_merges_nothing(receipt: Receipt, capsys) -> None:
     ops = FakeOps([], dry_run=True)
     land_batch(_members(1, 2), _members(3), ops, receipt)
     assert ops.runs == 0
@@ -1284,6 +1342,8 @@ def test_a_dry_run_dispatches_and_merges_nothing(receipt: Receipt) -> None:
     assert ops.single == []
     assert receipt.data["outcome"] == "dry-run"
     assert receipt.data["attempts"][0]["result"] == "dry-run"
+    assert receipt.data["attempts"][0]["kind"] == "batch"
+    assert "dry run: would push " in capsys.readouterr().out
 
 
 def test_a_single_pr_containing_mains_tip_merges_directly(receipt: Receipt) -> None:

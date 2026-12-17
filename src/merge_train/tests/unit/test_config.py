@@ -394,7 +394,33 @@ def test_an_absolute_root_is_kept_as_written(tmp_path: Path) -> None:
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
     text = MINIMAL.replace('root = "/srv/widgets"', f'root = "{tmp_path / "link"}"')
-    assert load(tmp_path, text).root == tmp_path / "link"
+    loaded = load(tmp_path, text)
+    assert loaded.root == tmp_path / "link"
+    assert loaded.worktrees == tmp_path / "link" / ".worktrees"
+    assert loaded.state_dir == tmp_path / "link" / ".worktrees" / "merge-train"
+
+
+def test_a_relative_root_resolves_against_a_symlinked_config_folder(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    checkout = real / "checkout"
+    checkout.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    write(real, MINIMAL.replace('root = "/srv/widgets"', 'root = "checkout"'))
+    loaded = config.load({"TRAIN_CONFIG": str(link / "merge-train.toml")}, tmp_path)
+    assert loaded.root == checkout
+    assert loaded.worktrees == checkout / ".worktrees"
+    assert loaded.state_dir == checkout / ".worktrees" / "merge-train"
+
+
+def test_absolute_worktrees_and_state_paths_are_kept_as_written(tmp_path: Path) -> None:
+    text = MINIMAL.replace(
+        'root = "/srv/widgets"',
+        'root = "/srv/widgets"\nworktrees = "/srv/../worktrees"\nstate_dir = "/srv/../state"',
+    )
+    loaded = load(tmp_path, text)
+    assert loaded.worktrees == Path("/srv/../worktrees")
+    assert loaded.state_dir == Path("/srv/../state")
 
 
 def test_load_reads_the_working_directorys_file_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

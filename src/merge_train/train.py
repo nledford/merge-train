@@ -514,7 +514,7 @@ def runner_seconds(jobs: list[dict]) -> float:
         if end.tzinfo is None:
             end = end.replace(tzinfo=UTC)
         seconds = (end - start).total_seconds()
-        if seconds > 0:
+        if seconds > 0:  # pragma: no mutate -- adding zero seconds cannot change the total.
             total += seconds
     return total
 
@@ -1855,7 +1855,7 @@ def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Bui
                     built,
                     None,
                     not_gated,
-                    getattr(ops, "last_lanes", {}),
+                    getattr(ops, "last_lanes", {}),  # pragma: no mutate -- attempt_record treats None as no lanes.
                     "local-gate-failed",
                 ),
             )
