@@ -84,7 +84,9 @@ mutants-full *args:
     uv run python scripts/mutation_gate.py --full "$@"
 
 # Checks that a behavior branch's first commit after `base` is a `test:`
-# commit whose tests fail at run time (scripts/red_first.py says how).
+# commit whose tests fail at run time, and that every later `feat:`/`fix:`
+# commit changing src/merge_train/ (outside its tests) comes right after a red
+# `test:` commit, bar those in red-first-exempt.txt (scripts/red_first.py says how).
 red-first base="origin/main":
     uv run python scripts/red_first.py "$@"
 

@@ -1,0 +1,9 @@
+# Commits exempt from red-first's per-commit rule (scripts/red_first.py): a
+# later `feat:`/`fix:` commit that changes src/merge_train/ must come right
+# after a red `test:` commit. Each line: `<full sha> <reason>`.
+#
+# This lists only commits that predate the rule. It must not grow for new
+# work: give a new behavior commit its red `test:` commit instead.
+a0e3e09ae3a4c537409a46bf8df188e8f517b2ad predates the per-commit rule (PR #65)
+004edf8bb76ef265714496b06354421459ac599b predates the per-commit rule (PR #65)
+1682f250b4b516b3adb812e39ca37911c6bb4e7b predates the per-commit rule (PR #65)
