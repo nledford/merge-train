@@ -190,6 +190,20 @@ def test_a_rebase_onto_main_keeps_git_quiet_and_unattended(world: World, monkeyp
     assert seen and all(k.get("capture_output") is True and k.get("check") is False for k in seen)
 
 
+def test_a_prs_worktree_is_found_when_the_root_is_reached_through_a_symlink(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git lists worktrees by their real path; a configured root that goes
+    through a symlink (macOS's /tmp, a linked checkout) must still find them."""
+    link = world.base / "link"
+    link.symlink_to(world.root)
+    monkeypatch.setattr(train, "ROOT", link)
+    monkeypatch.setattr(train, "WORKTREES", link / ".worktrees")
+    world.pr(7, "a", "a.txt", "A\n")
+    assert train.worktree_for("feat/a") == "a"
+    assert train.worktree_for("feat/missing") is None
+
+
 # --- batches -------------------------------------------------------------------
 
 
