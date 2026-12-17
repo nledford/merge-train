@@ -611,8 +611,7 @@ class FakeOps:
         self.single: list[int] = []
         self.planned: dict[int, str] = {}
         self.contains_tip = False
-        self.combined_lanes: dict[str, str] = {}
-        self.last_lanes: dict[str, str] = {}
+        self.tree_lanes_by_base: dict[str, dict[str, str]] = {}
         self.fail_local = False
 
     def main_head(self):
@@ -634,11 +633,12 @@ class FakeOps:
             steps.append((f"c{'+'.join(done)}@{base}", tree))
         return Built(base, tuple(steps))
 
-    def local_checks(self, built, members):
-        self.last_lanes = self.combined_lanes
+    def tree_lanes(self, built):
+        return self.tree_lanes_by_base.get(built.base, {})
+
+    def local_checks(self, built, members, lanes_=None):
         if self.fail_local:
             raise train.Stop("local batch gate failed")
-        return self.combined_lanes
 
     def ci(self, built, members):
         self.runs += 1

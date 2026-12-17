@@ -882,21 +882,24 @@ def test_optional_jobs_report_unreadable_jobs(monkeypatch: pytest.MonkeyPatch) -
     }
 
 
-def test_batch_local_gate_failure_retains_lane_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
-    ops = train.GitHubBatch(dry_run=False)
-    assert ops.last_lanes == {}
-    lanes_ = {"docs-only": "false", "ui": "true"}
+def test_the_batch_lanes_are_the_combined_trees_changes_since_its_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+    monkeypatch.setattr(train, "changed_lanes", lambda wt, base, head: seen.append((wt, base, head)) or {"ui": "true"})
+    assert train.GitHubBatch(dry_run=False).tree_lanes(Built("base", (("commit", "tree"),))) == {"ui": "true"}
+    assert seen == [(train.BATCH_WT, "base", "HEAD")]
+
+
+def test_the_batch_gate_runs_the_docs_gate_only_for_docs_only_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran = []
     monkeypatch.setattr(train, "target_env", lambda wt: None)
-    monkeypatch.setattr(train, "changed_lanes", lambda wt, base, head: lanes_)
-
-    def fail(wt, label):
-        raise Stop("local gate failed")
-
-    monkeypatch.setattr(train, "quick_ci", fail)
-    with pytest.raises(Stop, match="local gate failed"):
-        ops.local_checks(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
-
-    assert ops.last_lanes == lanes_
+    monkeypatch.setattr(train, "DOCS_CHECKS", (("true",),))
+    monkeypatch.setattr(train, "docs_checks", lambda wt, label: ran.append(("docs", wt, label)))
+    monkeypatch.setattr(train, "quick_ci", lambda wt, label: ran.append(("quick", wt, label)))
+    ops = train.GitHubBatch(dry_run=False)
+    built = Built("base", (("c1", "t1"), ("c2", "t2")))
+    ops.local_checks(built, _members(1, 2), {"docs-only": "true"})
+    ops.local_checks(built, _members(1, 2), {"docs-only": "false"})
+    assert ran == [("docs", train.BATCH_WT, "batch-1-2"), ("quick", train.BATCH_WT, "batch-1-2")]
 
 
 @pytest.mark.parametrize(
@@ -1141,7 +1144,7 @@ def test_finishing_a_batch_updates_attempt_cost_and_optional_receipt(receipt: Re
 
 def test_a_green_batch_merges_in_order_and_gates_only_its_last_commit(receipt: Receipt) -> None:
     ops = FakeOps([G])
-    ops.combined_lanes = {"docs-only": "false", "ui": "true"}
+    ops.tree_lanes_by_base = {"m1": {"docs-only": "false", "ui": "true"}}
     land_batch(_members(1, 2), [], ops, receipt)
     assert ops.merged == [1, 2]
     data = train.json.loads(receipt.path.read_text())
@@ -1287,31 +1290,24 @@ def test_a_red_batch_whose_first_pr_fails_alone_merges_nothing(receipt: Receipt)
     assert receipt.data["bisect"]["culprit"] == 1
 
 
-def test_settle_records_lane_evidence_after_local_gate_failure(receipt: Receipt) -> None:
-    ops = FakeOps([], lanes_={"docs-only": "false", "ui": "true"})
-    ops.combined_lanes = {"docs-only": "false", "ui": "true"}
-    ops.fail_local = True
+def test_a_local_gate_failure_records_the_lanes_of_the_build_that_failed(receipt: Receipt) -> None:
+    """An abandoned run rebuilds on the moved main; the rebuilt tree's gate
+    fails. Each attempt carries its own tree's lanes, never an earlier one's."""
+
+    def move_main(ops: FakeOps, run: int) -> None:
+        ops.main = "m2"
+        ops.fail_local = True
+
+    ops = FakeOps([A], on_ci=move_main)
+    ops.tree_lanes_by_base = {"m1": {"ui": "true"}, "m2": {"docs-only": "true"}}
     with pytest.raises(Stop, match="local batch gate failed"):
         train.settle(_members(1, 2), ops, receipt, "batch")
-    attempt = receipt.data["attempts"][0]
-    assert attempt["kind"] == "batch"
-    assert attempt["result"] == "local-gate-failed"
-    assert attempt["ci_event"] == "not-run"
-    assert attempt["lanes"] == {"docs-only": "false", "ui": "true"}
-    assert ops.runs == 0
-
-
-def test_settle_records_local_gate_failure_without_lane_attribute(receipt: Receipt) -> None:
-    ops = FakeOps([])
-    del ops.last_lanes
-
-    def fail_local(built, members):
-        raise Stop("local batch gate failed")
-
-    ops.local_checks = fail_local
-    with pytest.raises(Stop, match="local batch gate failed"):
-        train.settle(_members(1, 2), ops, receipt, "batch")
-    assert receipt.data["attempts"][0]["lanes"] == {}
+    first, failed = receipt.data["attempts"]
+    assert first["lanes"] == {"ui": "true"}
+    assert failed["base"] == "m2"
+    assert failed["lanes"] == {"docs-only": "true"}
+    assert (failed["kind"], failed["result"], failed["ci_event"]) == ("batch", "local-gate-failed", "not-run")
+    assert ops.runs == 1
 
 
 def test_batch_ci_with_unreadable_jobs_reports_zero_runner_time(monkeypatch: pytest.MonkeyPatch) -> None:

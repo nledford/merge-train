@@ -398,7 +398,7 @@ def _dry_run_batch(outcome: Outcome, text: str) -> None:
 def _dry_run_lands(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(train, "say", lambda _: None)
     ops = FakeOps([], dry_run=True)
-    ops.combined_lanes = {"docs-only": "false", "ui": "true"}
+    ops.tree_lanes_by_base = {"m1": {"docs-only": "false", "ui": "true"}}
     ops.fail_local = outcome.local_failure
     outcome.ops = ops
     outcome.receipt = Receipt(tmp_path / "receipt.json", {})
