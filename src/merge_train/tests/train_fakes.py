@@ -612,6 +612,8 @@ class FakeOps:
         self.planned: dict[int, str] = {}
         self.contains_tip = False
         self.tree_lanes_by_base: dict[str, dict[str, str]] = {}
+        self.costs: dict[int, train.RunCost] = {}  # run id → what finish reads of its jobs
+        self.optional_summary: dict | None = None  # finish's optional summary, when waited for
         self.fail_local = False
 
     def main_head(self):
@@ -651,7 +653,12 @@ class FakeOps:
 
     def finish(self, result, wait_optional):
         self.finished.append((result.run_id, wait_optional))
-        return {"run_id": result.run_id, "failed": [], "unfinished": []}
+        optional = (
+            (self.optional_summary or {"run_id": result.run_id, "failed": [], "unfinished": []})
+            if wait_optional
+            else None
+        )
+        return train.Finished(optional, self.costs.get(result.run_id))
 
     def heads(self, members):
         return {m.number: self.heads_now.get(m.number) for m in members}

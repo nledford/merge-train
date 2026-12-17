@@ -998,6 +998,94 @@ def test_batch_ci_keeps_runner_time_when_no_verdict_arrives(monkeypatch: pytest.
     assert result.runner_seconds == 60.0
 
 
+def _dropping(monkeypatch: pytest.MonkeyPatch, statuses: list[str], jobs_answer: object) -> list[tuple]:
+    """GitHubBatch.drop's GitHub: `run view` answers `statuses` in turn, the
+    jobs endpoint `jobs_answer`; the calls made."""
+    calls: list[tuple] = []
+    views = iter(statuses)
+
+    def gh_json(*args: str) -> object:
+        calls.append(args)
+        if args[:2] == ("run", "view"):
+            return {"status": next(views)}
+        return jobs_answer
+
+    monkeypatch.setattr(train, "gh_json", gh_json)
+    monkeypatch.setattr(train, "run", lambda *args, **kwargs: calls.append(args) or "")
+    monkeypatch.setattr(train, "git", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(train.time, "sleep", lambda _: None)
+    return calls
+
+
+def _timed(name: str, start: str, end: str | None) -> dict:
+    return {"name": name, "started_at": f"2026-12-17T10:{start}Z", "completed_at": end and f"2026-12-17T10:{end}Z"}
+
+
+def test_dropping_a_run_counts_its_jobs_once_it_has_ended(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cost is read after the cancel took effect, so a job canceled
+    mid-run counts up to its end, not just to when the verdict came."""
+    jobs = [_timed("Tests", "00:00", "02:00"), _timed("Optional", "00:00", "05:30")]
+    calls = _dropping(monkeypatch, ["in_progress", "completed"], {"total_count": 2, "jobs": jobs})
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = 7
+    assert ops.drop("train/x") == train.RunCost(450.0, True)
+    assert ("gh", "run", "cancel", "7") in calls
+    assert calls[-1] == ("api", f"repos/{'/'.join(train.REPO)}/actions/runs/7/jobs?per_page=100")
+
+
+@pytest.mark.parametrize(
+    ("statuses", "answer", "expected"),
+    [
+        pytest.param(["completed"], None, train.RunCost(None, False), id="jobs-unreadable"),
+        pytest.param(["completed"], {"jobs": "nonsense"}, train.RunCost(None, False), id="jobs-malformed"),
+        pytest.param(
+            ["in_progress"] * 20,
+            {"total_count": 1, "jobs": [_timed("Tests", "00:00", "01:00")]},
+            train.RunCost(60.0, False),
+            id="run-never-ended",
+        ),
+        pytest.param(
+            ["completed"],
+            {"total_count": 1, "jobs": [_timed("Tests", "00:00", None)]},
+            train.RunCost(0.0, False),
+            id="a-job-unfinished",
+        ),
+        pytest.param(
+            ["completed"],
+            {"total_count": 101, "jobs": [_timed("Tests", "00:00", "01:00")]},
+            train.RunCost(60.0, False),
+            id="more-jobs-than-one-page",
+        ),
+    ],
+)
+def test_a_dropped_runs_cost_is_unknown_or_partial_when_github_cant_say(
+    monkeypatch: pytest.MonkeyPatch, statuses: list[str], answer: object, expected: train.RunCost
+) -> None:
+    _dropping(monkeypatch, statuses, answer)
+    clock = iter(range(0, 10_000, 10))
+    monkeypatch.setattr(train.time, "monotonic", lambda: float(next(clock)))
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = 7
+    assert ops.drop("train/x") == expected
+
+
+def test_a_branch_with_no_run_has_no_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _dropping(monkeypatch, [], None)
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = None
+    assert ops.drop("train/x") is None
+    assert calls == []
+
+
+def test_finishing_a_run_returns_its_optional_summary_and_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    ops = train.GitHubBatch(dry_run=False)
+    monkeypatch.setattr(ops, "optional_results", lambda result: {"run_id": result.run_id})
+    monkeypatch.setattr(ops, "drop", lambda branch: train.RunCost(12.0, True))
+    result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/x")
+    assert ops.finish(result, wait_optional=True) == train.Finished({"run_id": 7}, train.RunCost(12.0, True))
+    assert ops.finish(result, wait_optional=False) == train.Finished(None, train.RunCost(12.0, True))
+
+
 def test_batch_arguments() -> None:
     assert parse_batch(["2401", "#2402"]) == [2401, 2402]
     assert parse_batch(["1"]) == [1]
@@ -1260,6 +1348,42 @@ def test_a_red_batch_retests_the_suspect_alone_and_lands_it_when_green(receipt: 
     assert receipt.data["attempts"][1]["runner_seconds"] == 45.0
     assert receipt.data["attempts"][1]["runner_seconds_per_pr"] == 45.0
     assert receipt.data["gated"][0]["commit"] == "sq2"
+
+
+def test_every_ended_run_records_its_cost_on_its_attempt(receipt: Receipt) -> None:
+    """Abandoned and red runs too, not only a landed one: the cost is what
+    finish read once the run ended."""
+    ops = FakeOps([A, R])
+    ops.costs = {1: train.RunCost(30.0, True), 2: train.RunCost(90.0, False)}
+    train.settle(_members(1, 2), ops, receipt, "batch")
+    cost = [
+        (a["runner_seconds"], a["runner_seconds_per_pr"], a["runner_seconds_complete"])
+        for a in receipt.data["attempts"]
+    ]
+    assert cost == [(30.0, 15.0, True), (90.0, 45.0, False)]
+
+
+def test_a_run_whose_jobs_couldnt_be_read_has_an_unknown_cost(receipt: Receipt) -> None:
+    ops = FakeOps([G])
+    ops.costs = {1: train.RunCost(None, False)}
+    ops.optional_summary = {"run_id": 1, "failed": [], "unfinished": ["(jobs unreadable)"]}
+    land_batch(_members(1, 2), [], ops, receipt)
+    attempt = receipt.data["attempts"][0]
+    assert (attempt["runner_seconds"], attempt["runner_seconds_per_pr"], attempt["runner_seconds_complete"]) == (
+        None,
+        None,
+        False,
+    )
+    assert receipt.data["optional"] == {"run_id": 1, "failed": [], "unfinished": ["(jobs unreadable)"]}
+
+
+def test_a_bisect_run_records_its_cost_on_its_own_attempt(receipt: Receipt) -> None:
+    lanes_ = {1: {"docs-only": "true"}, 2: {"docs-only": "false"}}
+    ops = FakeOps([R, G], lanes_=lanes_)
+    ops.costs = {1: train.RunCost(100.0, True), 2: train.RunCost(40.0, True)}
+    with pytest.raises(Stop):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert [(a["kind"], a["runner_seconds"]) for a in receipt.data["attempts"]] == [("batch", 100.0), ("bisect", 40.0)]
 
 
 def test_a_red_batch_whose_first_pr_fails_alone_merges_nothing(receipt: Receipt) -> None:

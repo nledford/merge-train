@@ -1520,6 +1520,26 @@ class CIResult:
         return self.verdict is CIVerdict.GREEN
 
 
+@dataclass(frozen=True)
+class RunCost:
+    """The runner time a CI run's jobs used: wall-clock seconds from each
+    job's start to its end, not GitHub's billed minutes. `seconds` is None
+    when the jobs couldn't be read (unknown, never zero); `complete` only when
+    the run had ended and every job it listed had finished, else a lower bound."""
+
+    seconds: float | None
+    complete: bool
+
+
+@dataclass(frozen=True)
+class Finished:
+    """What `finish` leaves of a combined run: its optional jobs' summary
+    (None unless waited for) and its jobs' cost (None when no run was found)."""
+
+    optional: dict | None
+    cost: RunCost | None
+
+
 def parse_batch(args: list[str]) -> list[int] | None:
     """`--batch`'s PR numbers (`#` allowed), one to `MAX_BATCH`, each once; None for usage."""
     numbers = [arg.removeprefix("#") for arg in args]
