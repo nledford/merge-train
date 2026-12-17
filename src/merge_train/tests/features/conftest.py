@@ -43,6 +43,7 @@ class Outcome:
     pushes_after: int | None = None
     ops: FakeOps | None = None
     receipt: Receipt | None = None
+    local_failure: bool = False
 
 
 @pytest.fixture
@@ -281,6 +282,11 @@ def _batch(outcome: Outcome, text: str) -> None:
     outcome.batch = numbers(text)
 
 
+@given("the local batch gate fails")
+def _local_failure(outcome: Outcome) -> None:
+    outcome.local_failure = True
+
+
 @given("the combined run fails")
 def _combined_red(outcome: Outcome) -> None:
     outcome.verdicts.append(CIVerdict.RED)
@@ -393,9 +399,13 @@ def _dry_run_lands(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(train, "say", lambda _: None)
     ops = FakeOps([], dry_run=True)
     ops.combined_lanes = {"docs-only": "false", "ui": "true"}
+    ops.fail_local = outcome.local_failure
     outcome.ops = ops
     outcome.receipt = Receipt(tmp_path / "receipt.json", {})
-    train.land_batch(members(*outcome.batch), [], ops, outcome.receipt)
+    try:
+        train.land_batch(members(*outcome.batch), [], ops, outcome.receipt)
+    except Stop as stop:
+        outcome.stop = stop
 
 
 @then("the dry-run receipt compares batch decisions with serial decisions")
@@ -412,6 +422,13 @@ def _compared(outcome: Outcome) -> None:
 def _lanes_recorded(outcome: Outcome) -> None:
     assert outcome.receipt is not None
     assert outcome.receipt.data["attempts"][0]["lanes"] == {"docs-only": "false", "ui": "true"}
+
+
+@then("the local gate failure is recorded without a CI event")
+def _local_failure_recorded(outcome: Outcome) -> None:
+    assert outcome.receipt is not None
+    assert outcome.receipt.data["attempts"][0]["result"] == "local-gate-failed"
+    assert outcome.receipt.data["attempts"][0]["ci_event"] == "not-run"
 
 
 @then(parsers.parse("PR #{number:d} is left for the next batch"))

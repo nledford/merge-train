@@ -794,10 +794,50 @@ def test_batch_attempt_records_dispatch_split_and_runner_cost() -> None:
 
     assert record["ci_event"] == "workflow_dispatch"
     assert record["gated_on_dispatch"] == sorted(REQUIRED_FALLBACK - {"Pull request title"})
+    dry = attempt_record("batch", [member], built, None, {"Pull request title"}, {"ui": "true"})
+    assert dry["ci_event"] == "dry-run"
+    assert dry["runner_seconds"] is None
+
     assert record["not_gated_on_dispatch"] == ["Pull request title"]
     assert record["lanes"] == {"ui": "true"}
     assert record["runner_seconds"] == 90.0
     assert record["runner_seconds_per_pr"] == 90.0
+
+
+def test_receipt_updates_runner_cost_for_a_completed_run(tmp_path: Path) -> None:
+    receipt = Receipt(tmp_path / "receipt.json", {})
+    receipt.append(
+        "attempts",
+        {
+            "run_id": 7,
+            "prs": [1, 2],
+            "runner_seconds": 10.0,
+            "runner_seconds_per_pr": 5.0,
+        },
+    )
+
+    receipt.update_attempt(7, 40.0)
+
+    assert receipt.data["attempts"][0]["runner_seconds"] == 40.0
+    assert receipt.data["attempts"][0]["runner_seconds_per_pr"] == 20.0
+
+
+def test_optional_jobs_extend_the_recorded_runner_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    jobs = [
+        {
+            "name": "Optional",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-12-17T10:00:00Z",
+            "completed_at": "2026-12-17T10:02:00Z",
+        }
+    ]
+    monkeypatch.setattr(train, "read_jobs", lambda run, required: (jobs, train.JobsVerdict(MainCI.GREEN)))
+    result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch")
+
+    summary = train.GitHubBatch(dry_run=False).optional_results(result)
+
+    assert summary["runner_seconds"] == 120.0
 
 
 def test_batch_arguments() -> None:

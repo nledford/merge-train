@@ -1789,6 +1789,15 @@ class Receipt:
         self.data[key].append(item)
         self.write()
 
+    def update_attempt(self, run_id: int, runner_seconds_: float) -> None:
+        for attempt in reversed(self.data["attempts"]):
+            if attempt.get("run_id") == run_id:
+                attempt["runner_seconds"] = runner_seconds_
+                count = len(attempt.get("prs") or [])
+                attempt["runner_seconds_per_pr"] = runner_seconds_ / count if count else None
+                self.write()
+                return
+
 
 def attempt_record(
     kind: str,
@@ -1797,6 +1806,7 @@ def attempt_record(
     result: CIResult | None,
     not_gated,
     lanes_: dict[str, str] | None = None,
+    result_name: str | None = None,
 ) -> dict:
     return {
         "kind": kind,
@@ -1810,10 +1820,10 @@ def attempt_record(
         "combined_tree": built.tree,
         "branch": result.branch if result else None,
         "run_id": result.run_id if result else None,
-        "result": result.verdict.value if result else "dry-run",
+        "result": result.verdict.value if result else result_name or "dry-run",
         "failed_jobs": list(result.failed) if result else [],
         "why": result.why if result else "",
-        "ci_event": "workflow_dispatch",
+        "ci_event": "workflow_dispatch" if result else ("dry-run" if result_name is None else "not-run"),
         "gated_on_dispatch": sorted(REQUIRED_FALLBACK - set(not_gated)),
         "not_gated_on_dispatch": sorted(not_gated),
         "lanes": dict(sorted((lanes_ or {}).items())),
@@ -1834,7 +1844,22 @@ def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Bui
         base = ops.main_head()
         ops.await_main(base, members[0].number)
         built = ops.build(base, members)
-        lanes_ = ops.local_checks(built, members) or {}
+        try:
+            lanes_ = ops.local_checks(built, members) or {}
+        except Stop:
+            receipt.append(
+                "attempts",
+                attempt_record(
+                    kind,
+                    members,
+                    built,
+                    None,
+                    not_gated,
+                    getattr(ops, "last_lanes", {}),
+                    "local-gate-failed",
+                ),
+            )
+            raise
         if ops.dry_run:
             receipt.append("attempts", attempt_record(kind, members, built, None, not_gated, lanes_))
             return built, None
@@ -1938,7 +1963,10 @@ def bisect(members: list[Member], red: CIResult, ops, receipt: Receipt) -> Stop:
     )
     if verdict.land is not None:
         merge_all([member], built, alone, ops, receipt)
-        receipt.update(optional=ops.finish(alone, wait_optional=True))
+        optional = ops.finish(alone, wait_optional=True)
+        if optional and alone.run_id and optional.get("runner_seconds") is not None:
+            receipt.update_attempt(alone.run_id, optional["runner_seconds"])
+        receipt.update(optional=optional)
     receipt.update(outcome="red")
     failed = ", ".join(red.failed) or red.why
     if verdict.culprit == candidate:
@@ -1993,7 +2021,10 @@ def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt)
         try:
             merge_all(batch, built, result, ops, receipt)
         finally:
-            receipt.update(optional=ops.finish(result, wait_optional=receipt.data["outcome"] == "running"))
+            optional = ops.finish(result, wait_optional=receipt.data["outcome"] == "running")
+            if optional and result.run_id and optional.get("runner_seconds") is not None:
+                receipt.update_attempt(result.run_id, optional["runner_seconds"])
+            receipt.update(optional=optional)
         receipt.update(outcome="landed")
         break
     for member in single:
@@ -2173,6 +2204,7 @@ class GitHubBatch:
     def __init__(self, dry_run: bool) -> None:
         self.dry_run = dry_run
         self.live: dict[str, int | None] = {}  # train/ branch → its run id
+        self.last_lanes: dict[str, str] = {}
 
     def main_head(self) -> str:
         def read() -> str | None:
@@ -2199,6 +2231,7 @@ class GitHubBatch:
         target_env(BATCH_WT)
         label = "batch-" + "-".join(str(m.number) for m in members)
         lane = changed_lanes(BATCH_WT, built.base, "HEAD")
+        self.last_lanes = lane
         if lane.get("docs-only") == "true" and DOCS_CHECKS:
             docs_checks(BATCH_WT, label)
         else:
@@ -2230,6 +2263,7 @@ class GitHubBatch:
         self.live[branch] = run_id
         say(f"CI dispatched on {branch} ({built.commit[:9]}): run {run_id}")
         deadline = time.monotonic() + CI_REPORT_S
+        used = 0.0
         while True:
             view = read_retrying(
                 f"run {run_id}",
@@ -2264,7 +2298,13 @@ class GitHubBatch:
                         runner_seconds=used,
                     )
             if time.monotonic() > deadline:
-                return CIResult(CIVerdict.ABANDONED, run_id, branch, why=f"no verdict in {CI_REPORT_S // 3600} h")
+                return CIResult(
+                    CIVerdict.ABANDONED,
+                    run_id,
+                    branch,
+                    why=f"no verdict in {CI_REPORT_S // 3600} h",
+                    runner_seconds=used,
+                )
             watch()
             time.sleep(POLL_S)
 
@@ -2308,9 +2348,19 @@ class GitHubBatch:
                 for name in failed:
                     say(f"optional job failed on the batch's run {result.run_id}: {name} (not gating)")
                 record_optional_failures(OPTIONAL_FAILURES, time.strftime("%Y-%m-%d"), result.branch, tuple(failed))
-                return {"run_id": result.run_id, "failed": failed, "unfinished": unfinished}
+                return {
+                    "run_id": result.run_id,
+                    "failed": failed,
+                    "unfinished": unfinished,
+                    "runner_seconds": runner_seconds(jobs),
+                }
             if time.monotonic() > deadline:
-                return {"run_id": result.run_id, "failed": [], "unfinished": ["(jobs unreadable)"]}
+                return {
+                    "run_id": result.run_id,
+                    "failed": [],
+                    "unfinished": ["(jobs unreadable)"],
+                    "runner_seconds": 0.0,
+                }
             time.sleep(POLL_S)
 
     def drop(self, branch: str) -> None:
