@@ -1013,6 +1013,19 @@ def test_dropping_a_run_counts_its_jobs_once_it_has_ended(monkeypatch: pytest.Mo
     assert calls[-1] == ("api", f"repos/{'/'.join(train.REPO)}/actions/runs/7/jobs?per_page=100&filter=all")
 
 
+def test_finishing_a_run_without_its_optional_jobs_drops_it_and_returns_its_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = [_timed("Tests", "00:00", "02:00")]
+    calls = _dropping(monkeypatch, ["completed"], {"total_count": 1, "jobs": jobs})
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = 7
+    done = ops.finish(CIResult(CIVerdict.RED, 7, "train/x", ("Tests",), ""), wait_optional=False)
+    assert done == train.Finished(None, train.RunCost(120.0, True))
+    assert ("gh", "run", "cancel", "7") in calls
+    assert calls[-1] == ("api", f"repos/{'/'.join(train.REPO)}/actions/runs/7/jobs?per_page=100&filter=all")
+
+
 @pytest.mark.parametrize(
     ("statuses", "answer", "expected"),
     [
@@ -1079,6 +1092,10 @@ def test_a_prs_own_ci_cost_sums_its_pull_request_runs_on_its_head(monkeypatch: p
     [
         pytest.param(None, {}, train.RunCost(None, False), id="runs-unreadable"),
         pytest.param([], {}, train.RunCost(None, False), id="no-runs"),
+        pytest.param(["junk"], {}, train.RunCost(None, False), id="run-not-an-object"),
+        pytest.param(
+            [{"databaseId": None, "status": "completed"}], {}, train.RunCost(None, False), id="run-id-missing"
+        ),
         pytest.param(
             [{"databaseId": 5, "status": "completed"}], {5: None}, train.RunCost(None, False), id="jobs-unreadable"
         ),
@@ -1268,6 +1285,7 @@ def test_main_moved_during_the_run_rebuilds_and_retests_before_any_merge(receipt
     ops = FakeOps([G, G], on_ci=move)
     land_batch(_members(1, 2), [], ops, receipt)
     assert [base for base, _ in ops.builds] == ["m1", "m2"]
+    assert ops.gated_locally == ["t1+2@m1", "t1+2@m2"]
     assert ops.runs == 2
     assert ops.finished[0] == (1, False)
     assert ops.merged == [1, 2]
@@ -1300,6 +1318,7 @@ def test_an_abandoned_run_rebuilds_and_never_merges_on_it(receipt: Receipt) -> N
     ops = FakeOps([A, G])
     land_batch(_members(1, 2), [], ops, receipt)
     assert ops.runs == 2
+    assert ops.finished == [(1, False), (2, True)]
     assert [a["result"] for a in receipt.data["attempts"]] == ["abandoned", "green"]
     assert receipt.data["gated"][0]["run_id"] == 2
 
@@ -1364,6 +1383,19 @@ def test_a_dry_run_records_a_single_prs_direct_merge_plan(receipt: Receipt) -> N
     land_batch([], _members(3), ops, receipt)
     assert [(row["pr"], row["batch"]) for row in receipt.data["comparison"]["prs"]] == [(3, "merge-directly")]
     assert ops.merged == []
+
+
+def test_a_pr_the_failed_build_left_for_later_stays_pending_with_why(receipt: Receipt) -> None:
+    ops = FakeOps([], conflict_at=1)
+
+    def stop(member: Member) -> None:
+        raise Stop(f"#{member.number} didn't land")
+
+    ops.land_single = stop
+    with pytest.raises(Stop, match="#1 didn't land"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    row = receipt.data["comparison"]["prs"][1]
+    assert (row["pr"], row["batch"], row["why"]) == (2, "pending", "the batch didn't build: member 1 conflicts: f.txt")
 
 
 def test_a_single_pr_the_train_never_reached_stays_pending(receipt: Receipt) -> None:

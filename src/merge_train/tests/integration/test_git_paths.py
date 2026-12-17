@@ -217,6 +217,31 @@ def batch(world: World, numbers: list[int]) -> tuple[Receipt, GitHubBatch]:
     return receipt, ops
 
 
+def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--batch --dry-run` end to end: #3 conflicts with main, so it lands
+    singly and says why; #1 and #2 are the batch; nothing is pushed."""
+    state = world.base / "state"
+    monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+    monkeypatch.setattr(train, "RECEIPTS", state / "receipts")
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.pr(3, "c", "f.txt", "three\n", draft=False)
+    world.gh.push_to("main", "f.txt", "main's\n", "main changes f.txt")
+    base = world.main()
+    train.run_batch([3, 1, 2], dry_run=True)
+    (path,) = (state / "receipts").iterdir()
+    data = json.loads(path.read_text())
+    assert [(row["pr"], row["batch"], row["why"]) for row in data["comparison"]["prs"]] == [
+        (3, "land-singly", "conflicts with main"),
+        (1, "batch", ""),
+        (2, "batch", ""),
+    ]
+    assert (data["batch"], data["single"], data["outcome"]) == ([1, 2], [3], "dry-run")
+    assert world.main() == base
+
+
 def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(world: World) -> None:
     world.pr(1, "a", "a.txt", "A\n", draft=False)
     world.pr(2, "b", "b.txt", "B\n", draft=False)

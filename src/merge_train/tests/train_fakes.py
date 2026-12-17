@@ -616,6 +616,7 @@ class FakeOps:
         self.optional_summary: dict | None = None  # finish's optional summary, when waited for
         self.pr_costs: dict[int, train.RunCost] = {}  # PR → what its own CI runs used
         self.fail_local = False
+        self.gated_locally: list[str] = []  # the tree each local gate ran on
 
     def main_head(self):
         return self.main
@@ -640,6 +641,7 @@ class FakeOps:
         return self.tree_lanes_by_base.get(built.base, {})
 
     def local_checks(self, built, members, lanes_):
+        self.gated_locally.append(built.tree)
         if self.fail_local:
             raise train.Stop("local batch gate failed")
 
