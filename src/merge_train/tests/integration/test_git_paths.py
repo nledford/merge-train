@@ -235,8 +235,8 @@ def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(
     data = json.loads(path.read_text())
     assert [(row["pr"], row["batch"], row["why"]) for row in data["comparison"]["prs"]] == [
         (3, "land-singly", "conflicts with main"),
-        (1, "batch", ""),
-        (2, "batch", ""),
+        (1, "batch", None),
+        (2, "batch", None),
     ]
     assert (data["batch"], data["single"], data["outcome"]) == ([1, 2], [3], "dry-run")
     assert world.main() == base
@@ -251,6 +251,7 @@ def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(
     data = json.loads(receipt.path.read_text())
     combined = data["attempts"][0]
     assert data["outcome"] == "landed"
+    assert combined["runner_seconds_complete"] is True
     assert git(world.origin, "rev-parse", "main^{tree}") == combined["combined_tree"]
     assert [step["head"] for step in combined["steps"]] == [world.gh.head(world.gh.prs[n]) for n in (1, 2)]
     assert data["gated"] == [

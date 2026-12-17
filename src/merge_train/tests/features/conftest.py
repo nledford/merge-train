@@ -443,7 +443,7 @@ def _serial_baseline(outcome: Outcome) -> None:
 @then(parsers.re(r"(?P<text>.+) are planned as a batch"))
 def _planned_batch(outcome: Outcome, text: str) -> None:
     rows = comparison_rows(outcome)
-    assert [(rows[n]["batch"], rows[n]["why"]) for n in numbers(text)] == [("batch", "")] * len(numbers(text))
+    assert [(rows[n]["batch"], rows[n]["why"]) for n in numbers(text)] == [("batch", None)] * len(numbers(text))
 
 
 @then(parsers.re(r"#(?P<number>\d+) is planned to land singly because it conflicts with main"))

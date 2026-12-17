@@ -36,7 +36,11 @@ REAL_RUN = subprocess.run
 
 
 def job(name: str, status: str = "completed", conclusion: str | None = "success", **extra) -> dict:
-    return {"name": name, "status": status, "conclusion": conclusion, **extra}
+    """A job as GitHub's jobs API gives it: a finished one has its start and end."""
+    times = (
+        {"started_at": "2026-12-17T10:00:00Z", "completed_at": "2026-12-17T10:01:00Z"} if status == "completed" else {}
+    )
+    return {"name": name, "status": status, "conclusion": conclusion, **times, **extra}
 
 
 def green_run(*replace: dict, without: tuple[str, ...] = ()) -> list[dict]:
@@ -491,7 +495,8 @@ class FakeGitHub:
             case ("api", path) if "/actions/runs/" in path and path.split("&")[0].endswith("/jobs?per_page=100"):
                 run_id = int(path.split("/")[-2])
                 if run_id in self.dispatched:
-                    return {"jobs": self.dispatched[run_id]["jobs"]}
+                    jobs = self.dispatched[run_id]["jobs"]
+                    return {"total_count": len(jobs), "jobs": jobs}
                 jobs, _ = self.attempts[min(self.attempt, len(self.attempts) - 1)]
                 if self.clock.monotonic() < self.main_ready_at:
                     jobs = [{**j, "status": "in_progress", "conclusion": None} for j in jobs]

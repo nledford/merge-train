@@ -1013,6 +1013,31 @@ def test_dropping_a_run_counts_its_jobs_once_it_has_ended(monkeypatch: pytest.Mo
     assert calls[-1] == ("api", f"repos/{'/'.join(train.REPO)}/actions/runs/7/jobs?per_page=100&filter=all")
 
 
+def test_closing_records_the_cost_of_a_run_still_live(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A run left live by an unexpected exit is dropped on close, and its
+    cost still lands on its attempt."""
+    jobs = [_timed("Tests", "00:00", "02:00")]
+    _dropping(monkeypatch, ["completed"], {"total_count": 1, "jobs": jobs})
+    monkeypatch.setattr(train, "BATCH_WT", tmp_path / "no-worktree")
+    receipt = Receipt(tmp_path / "receipt.json", {"attempts": [{"run_id": 7, "prs": [1, 2]}]})
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = 7
+    ops.close(receipt)
+    attempt = receipt.data["attempts"][0]
+    assert (attempt["runner_seconds"], attempt["runner_seconds_complete"], ops.live) == (120.0, True, {})
+
+
+def test_a_job_whose_times_dont_parse_makes_the_cost_a_lower_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    jobs = [
+        _timed("Tests", "00:00", "01:00"),
+        {"name": "Lint", "started_at": None, "completed_at": "2026-12-17T10:02Z"},
+    ]
+    _dropping(monkeypatch, ["completed"], {"total_count": 2, "jobs": jobs})
+    ops = train.GitHubBatch(dry_run=False)
+    ops.live["train/x"] = 7
+    assert ops.drop("train/x") == train.RunCost(60.0, False)
+
+
 def test_finishing_a_run_without_its_optional_jobs_drops_it_and_returns_its_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1100,6 +1125,12 @@ def test_a_prs_own_ci_cost_sums_its_pull_request_runs_on_its_head(monkeypatch: p
             [{"databaseId": 5, "status": "completed"}], {5: None}, train.RunCost(None, False), id="jobs-unreadable"
         ),
         pytest.param(
+            [{"databaseId": 5, "status": "completed"}, {"databaseId": 6, "status": "completed"}],
+            {5: {"total_count": 1, "jobs": [_timed("Tests", "00:00", "01:00")]}, 6: None},
+            train.RunCost(60.0, False),
+            id="one-run-unreadable-keeps-the-rest",
+        ),
+        pytest.param(
             [{"databaseId": 5, "status": "in_progress"}],
             {5: {"total_count": 1, "jobs": [_timed("Tests", "00:00", "01:00")]}},
             train.RunCost(60.0, False),
@@ -1170,8 +1201,11 @@ def test_the_plan_says_why_each_pr_outside_the_batch_lands_singly() -> None:
     pairs = {frozenset((1, 3)), frozenset((2, 3)), frozenset((3, 4))}
     assert plan_batch([1, 2, 3, 4], set(), pairs) == ([1, 2, 4], [3])
     assert train.plan_reasons([1, 2, 3, 4], [1, 2, 4], set(), pairs) == {3: "conflicts with #1, #2, #4"}
-    lonely = "no batch of two or more"
-    assert train.plan_reasons([1, 2], [], set(), {frozenset((1, 2))}) == {1: lonely, 2: lonely}
+    assert train.plan_reasons([1, 2], [], set(), {frozenset((1, 2))}) == {
+        1: "conflicts with #2",
+        2: "conflicts with #1",
+    }
+    assert train.plan_reasons([1, 2], [], {2}, set()) == {1: "no batch of two or more", 2: "conflicts with main"}
 
 
 def test_a_build_conflict_keeps_a_batch_only_of_two_or_more() -> None:
@@ -1404,6 +1438,49 @@ def test_a_single_pr_the_train_never_reached_stays_pending(receipt: Receipt) -> 
         land_batch(_members(1, 2), _members(3), ops, receipt, order=[3, 1, 2])
     rows = receipt.data["comparison"]["prs"]
     assert [(row["pr"], row["batch"]) for row in rows] == [(3, "pending"), (1, "batch"), (2, "batch")]
+
+
+def test_a_bisect_run_whose_merge_stops_still_records_its_cost(receipt: Receipt) -> None:
+    lanes_ = {1: {"docs-only": "true"}, 2: {"docs-only": "false"}}
+    ops = FakeOps([R, G], lanes_=lanes_, wrong={2})
+    ops.costs = {1: train.RunCost(100.0, True), 2: train.RunCost(40.0, True)}
+    with pytest.raises(Stop, match="differs from the tested one"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.finished == [(1, False), (2, False)]
+    assert [(a["kind"], a["runner_seconds"]) for a in receipt.data["attempts"]] == [("batch", 100.0), ("bisect", 40.0)]
+
+
+def test_a_green_run_whose_heads_cant_be_read_still_records_its_cost(receipt: Receipt) -> None:
+    ops = FakeOps([G])
+    ops.costs = {1: train.RunCost(100.0, True)}
+
+    def unreadable(members: list[Member]) -> dict:
+        raise Stop("couldn't read the PRs' heads")
+
+    ops.heads = unreadable
+    with pytest.raises(Stop, match="couldn't read"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    assert ops.finished == [(1, False)]
+    assert receipt.data["attempts"][0]["runner_seconds"] == 100.0
+
+
+def test_a_failed_changed_paths_read_records_the_attempt_with_unknown_lanes(receipt: Receipt) -> None:
+    ops = FakeOps([])
+
+    def failing(built: object) -> dict:
+        raise Stop("changed-paths command failed")
+
+    ops.tree_lanes = failing
+    with pytest.raises(Stop, match="changed-paths"):
+        land_batch(_members(1, 2), [], ops, receipt)
+    attempt = receipt.data["attempts"][0]
+    assert (attempt["result"], attempt["lanes"]) == ("local-gate-failed", None)
+
+
+def test_after_a_build_conflict_singles_land_in_the_order_asked_for(receipt: Receipt) -> None:
+    ops = FakeOps([], conflict_at=1)
+    land_batch(_members(1, 2), _members(3), ops, receipt, order=[3, 1, 2])
+    assert ops.single == [3, 1, 2]
 
 
 def test_a_red_batch_retests_the_suspect_alone_and_lands_it_when_green(receipt: Receipt) -> None:
