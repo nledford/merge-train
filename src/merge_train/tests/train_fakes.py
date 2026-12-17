@@ -488,7 +488,7 @@ class FakeGitHub:
                 return self.rest_merge(int(path.split("/")[-2]), rest)
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
                 return self.rules
-            case ("api", path) if "/actions/runs/" in path and path.endswith("/jobs?per_page=100"):
+            case ("api", path) if "/actions/runs/" in path and path.split("&")[0].endswith("/jobs?per_page=100"):
                 run_id = int(path.split("/")[-2])
                 if run_id in self.dispatched:
                     return {"jobs": self.dispatched[run_id]["jobs"]}

@@ -85,6 +85,7 @@ import selectors
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1075,7 +1076,7 @@ def run_cost(run_id: int, ended: bool) -> RunCost:
     """What a run's jobs used, read once (`ended`: the run had completed).
     Unknown when the jobs can't be read; partial when the run hadn't ended,
     a job hadn't finished, or GitHub has more jobs than its one page."""
-    answer = gh_json("api", f"repos/{'/'.join(REPO)}/actions/runs/{run_id}/jobs?per_page=100")
+    answer = gh_json("api", f"repos/{'/'.join(REPO)}/actions/runs/{run_id}/jobs?per_page=100&filter=all")
     jobs = answer.get("jobs") if isinstance(answer, dict) else None
     if not isinstance(jobs, list):
         return RunCost(None, False)
@@ -1465,6 +1466,7 @@ MAX_REBUILDS = 2  # a combined tree is rebuilt at most this often (main moved, r
 CI_REPORT_S = 3 * 3600  # a combined run with no verdict by then is abandoned
 DISPATCH_FIND_S = 5 * 60  # time for a dispatched run to show in the runs list
 OPTIONAL_WAIT_S = 45 * 60  # after a green batch lands, time for the optional jobs before the run is canceled
+PR_RUNS_LISTED = 20  # a PR head's pull_request runs read for its cost; that many means there may be more
 READ_DEADLINE_S = 15 * 60
 READ_RETRY_S = 30
 BATCH_WT = WORKTREES / "train-batch"
@@ -1657,6 +1659,24 @@ def plan_batch(
     return batch, single
 
 
+def plan_reasons(
+    order: list[int], batch: list[int], main_conflicts: set[int], pair_conflicts: set[frozenset[int]]
+) -> dict[int, str]:
+    """Why each PR outside `batch` (as `plan_batch` made it) lands singly."""
+    why: dict[int, str] = {}
+    for n in order:
+        if n in batch:
+            continue
+        partners = sorted(m for pair in pair_conflicts if n in pair for m in pair if m != n and m in batch)
+        if n in main_conflicts:
+            why[n] = "conflicts with main"
+        elif partners:
+            why[n] = "conflicts with " + ", ".join(f"#{m}" for m in partners)
+        else:
+            why[n] = "no batch of two or more"
+    return why
+
+
 def split_on_conflict(members: list[Member], index: int) -> tuple[list[Member], list[Member]]:
     """The members before the one that conflicted stay a batch if two or
     more; the rest land singly."""
@@ -1823,6 +1843,16 @@ class Receipt:
         self.data[key].append(item)
         self.write()
 
+    def plan(self, pr: int, action: str, why: str | None = None) -> None:
+        """Set the batch's action for a PR in the comparison (and why, if given)."""
+        for row in (self.data.get("comparison") or {}).get("prs", []):
+            if row["pr"] == pr:
+                row["batch"] = action
+                if why is not None:
+                    row["why"] = why
+                self.write()
+                return
+
     def record_cost(self, run_id: int, cost: RunCost) -> None:
         """Put a run's cost on the attempt that dispatched it."""
         for attempt in reversed(self.data["attempts"]):
@@ -1833,6 +1863,20 @@ class Receipt:
                 attempt["runner_seconds_complete"] = cost.complete
                 self.write()
                 return
+
+
+def comparison_row(pr: int, batch_action: str, why: str, serial_cost: RunCost) -> dict:
+    """A PR's row in the receipt's comparison: what the serial train would do
+    (rebase, gate and land it alone, at the runner time of its own CI runs)
+    against what the batch plans for it."""
+    return {
+        "pr": pr,
+        "serial": "land-singly",
+        "serial_runner_seconds": serial_cost.seconds,
+        "serial_runner_seconds_complete": serial_cost.complete,
+        "batch": batch_action,
+        "why": why,
+    }
 
 
 def attempt_record(
@@ -2015,31 +2059,45 @@ def bisect(members: list[Member], red: CIResult, ops, receipt: Receipt) -> Stop:
     return Stop(f"#{candidate} passed alone and merged; one of {suspects} (or the two together) fails: {failed}")
 
 
-def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt) -> None:
+def land_batch(
+    batch: list[Member],
+    single: list[Member],
+    ops,
+    receipt: Receipt,
+    order: list[int] | None = None,
+    why: Mapping[int, str] | None = None,
+) -> None:
     """Land `batch` as one tested tree, then each of `single` on its own. A
     conflict while building shrinks the batch (the rest lands singly); a red
-    batch is bisected and stops the train."""
-    original = [*batch, *single]
-    order = {m.number: i for i, m in enumerate(original)}
-
-    def record_comparison() -> None:
-        receipt.update(
-            comparison={
-                "baseline": "serial",
-                "serial": [{"pr": m.number, "action": "single"} for m in original],
-                "batch": [{"pr": m.number, "action": "batch" if m in batch else "single"} for m in original],
-            }
-        )
-
-    record_comparison()
+    batch is bisected and stops the train. The receipt's comparison has a row
+    per PR in `order` (the order asked for; by default the batch, then the
+    singles), with `why` a PR lands outside the batch."""
+    asked = order or [m.number for m in (*batch, *single)]
+    position = {n: i for i, n in enumerate(asked)}
+    by_number = {m.number: m for m in (*batch, *single)}
+    receipt.update(
+        comparison={
+            "baseline": "serial",
+            "prs": [
+                comparison_row(
+                    n,
+                    "batch" if by_number[n] in batch else "pending",
+                    (why or {}).get(n, ""),
+                    ops.pr_cost(by_number[n]),
+                )
+                for n in asked
+            ],
+        }
+    )
     while batch:
         try:
             built, result = settle(batch, ops, receipt, "batch")
         except Conflict as conflict:
             batch, rest = split_on_conflict(batch, conflict.index)
-            single = sorted([*rest, *single], key=lambda m: order[m.number])
+            single = sorted([*rest, *single], key=lambda m: position[m.number])
             receipt.update(batch=[m.number for m in batch], single=[m.number for m in single])
-            record_comparison()
+            for m in rest:
+                receipt.plan(m.number, "pending", f"the batch didn't build: {conflict}")
             say(f"{conflict}; {len(rest)} PR(s) fall back to landing singly")
             continue
         if result is None:
@@ -2077,6 +2135,7 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
     tip = ops.main_head()
     view = ops.reread(member.number)
     direct = merge_refusal(view, member.head) is None and ops.contains(member.head, tip) and ops.required_green(member)
+    receipt.plan(member.number, "merge-directly" if direct else "land-singly")
     if ops.dry_run:
         say(
             f"dry run: #{member.number} would {'merge directly' if direct else 'land singly (rebase, quick-ci, auto-merge)'}"
@@ -2451,6 +2510,28 @@ class GitHubBatch:
         except Stop:
             return {}
 
+    def pr_cost(self, member: Member) -> RunCost:
+        """What the PR's own pull_request runs of the CI workflow on its head
+        used: the runner time the serial train spends on it when its head
+        needs no rebase (a rebase runs it again).
+        Partial when a run is still going or more runs exist than listed."""
+        listed = PR_RUNS_LISTED
+        runs = gh_json(
+            "run", "list", "--workflow", CONFIG.workflow, "--commit", member.head, "--event", "pull_request",
+            "--limit", str(listed), "--json", "databaseId,status",
+        )  # fmt: skip
+        if not isinstance(runs, list) or not runs:
+            return RunCost(None, False)
+        total, complete = 0.0, len(runs) < listed
+        for r in runs:
+            run_id = r.get("databaseId") if isinstance(r, dict) else None
+            cost = run_cost(run_id, r.get("status") == "completed") if isinstance(run_id, int) else None
+            if cost is None or cost.seconds is None:
+                return RunCost(None, False)
+            total += cost.seconds
+            complete = complete and cost.complete
+        return RunCost(total, complete)
+
     def land_single(self, member: Member) -> None:
         name = worktree_for(member.branch)
         if name is None:
@@ -2545,7 +2626,14 @@ def run_batch(numbers: list[int], dry_run: bool) -> None:
         )
         ops = GitHubBatch(dry_run)
         try:
-            land_batch([members[n] for n in batch], [members[n] for n in single], ops, receipt)
+            land_batch(
+                [members[n] for n in batch],
+                [members[n] for n in single],
+                ops,
+                receipt,
+                order=numbers,
+                why=plan_reasons(numbers, batch, with_main, pairs),
+            )
         except Stop as stop:
             receipt.update(
                 stop=str(stop), outcome="stopped" if receipt.data["outcome"] == "running" else receipt.data["outcome"]

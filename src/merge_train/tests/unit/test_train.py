@@ -1069,7 +1069,8 @@ def test_a_prs_own_ci_cost_sums_its_pull_request_runs_on_its_head(monkeypatch: p
     member = Member(4, "t", "h" * 40, "feat/x")
     assert train.GitHubBatch(dry_run=False).pr_cost(member) == train.RunCost(90.0, True)
     assert calls[0] == (
-        "run", "list", "--commit", "h" * 40, "--event", "pull_request", "--limit", "20", "--json", "databaseId,status",
+        "run", "list", "--workflow", train.CONFIG.workflow, "--commit", "h" * 40, "--event", "pull_request",
+        "--limit", "20", "--json", "databaseId,status",
     )  # fmt: skip
 
 
@@ -1359,6 +1360,7 @@ def test_a_build_conflict_falls_back_to_single_prs_in_order(receipt: Receipt) ->
 def test_a_dry_run_records_a_single_prs_direct_merge_plan(receipt: Receipt) -> None:
     ops = FakeOps([], dry_run=True)
     ops.contains_tip = True
+    ops.heads_now[3] = "3" * 40
     land_batch([], _members(3), ops, receipt)
     assert [(row["pr"], row["batch"]) for row in receipt.data["comparison"]["prs"]] == [(3, "merge-directly")]
     assert ops.merged == []
