@@ -53,7 +53,7 @@ The file is checked once at start: an unknown key, a wrong type or a check named
 |`merge-train review WORKTREE CONTEXT [BASE]`|CodeRabbit's local review and, with `SECOND_REVIEW=1`, the second review|
 |`merge-train second-review WORKTREE BASE CONTEXT [MODEL] [CAP]`|A second adversarial review by another model, through `omp`|
 
-The dry-run receipt's `comparison` records the same PR order as a serial baseline and the batch's planned action for every PR. Each local attempt records the combined tree's changed-path lanes, which is the evidence to compare with the members' pull-request runs; live dispatch attempts also record required versus non-gating checks and `runner_seconds` plus its per-PR allocation. Keep one receipt per queue during the soak and compare the batch decisions with the serial train before removing `--dry-run`.
+The receipt's `comparison` has one row per PR, in the order asked for: what the serial train does (`land-singly`) and the runner time of the PR's own pull-request CI runs on its head (`serial_runner_seconds`), against the batch's plan (`batch`, `merge-directly`, `land-singly`, or `pending` for a PR the train never reached) and `why` it lands outside the batch. A dry run records the same plan. Each attempt records its own combined tree's changed-path lanes; a dispatched attempt also records required versus non-gating checks and `runner_seconds`, the wall-clock time its jobs ran (not billed minutes), read once the run has ended, with its per-PR share. A runner time GitHub couldn't report is `null`, never 0, and `runner_seconds_complete: false` marks a figure that is a lower bound (a run or job still going, or more jobs or runs than one page). Keep one receipt per queue during the soak and compare the batch decisions with the serial train before removing `--dry-run`.
 
 Every progress line starts with the command's name (`train: `); `train: STOP` means it stopped and the rest didn't run. `python -m merge_train …` works the same way.
 
@@ -69,7 +69,9 @@ Every workflow is a [`just`](https://just.systems) recipe, and CI runs the same 
 |`just test-unit`, `test-integration`, `test-features`|The decisions with a fake GitHub; real git in throwaway repositories; the rules as Given/When/Then scenarios (pytest-bdd)|
 |`just test`|All three suites|
 |`just mutants [base]`, `just mutants-full`|mutmut on the lines changed since `base` (default `origin/main`), against `mutants-baseline.txt`; on everything|
-|`just red-first [base]`|Checks a behavior branch's first commit is a `test:` commit whose tests fail|
+|`just mutants-baseline`|mutmut on every mutant `mutants-baseline.txt` lists: fails when one is caught now or no longer exists (weekly in CI)|
+|`just mutants-rekey`|Renames the baseline's entries to the current mutmut names, matched by each entry's fingerprint|
+|`just red-first [base]`|Checks a behavior branch's first commit is a `test:` commit whose tests fail, and every later behavior commit follows a red `test:` commit|
 |`just check-pr-title TITLE`|Checks a title is a Conventional Commit|
 |`just verify`|`fmt-check`, `lint`, `test` and `build`: run before a push|
 |`just build`, `just install`|Builds the wheel and sdist into `dist/`; installs the wheel as the `merge-train` tool|
