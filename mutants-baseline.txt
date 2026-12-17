@@ -154,7 +154,6 @@ merge_train.train.x_clean_up__mutmut_53 [9ff8d21a7acd] survived: clean_up's subp
 merge_train.train.x_clean_up__mutmut_63 [1f6e48f42170] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_clean_up__mutmut_64 [a228e63acf73] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_clean_up__mutmut_65 [7fd2cc2ab463] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_git__mutmut_1 [5880204f50a3] survived: a git() keyword argument no test tells apart yet; #37
 merge_train.train.x_land__mutmut_1 [06124c1e4ffb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_6 [33623a569487] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_178 [4d081005303b] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
