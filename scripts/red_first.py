@@ -16,7 +16,12 @@ allowed) and that changes a file under src/merge_train/ outside its tests/
 must come right after a `test:` commit whose changed tests are red, judged
 the same way. Each such commit prints `red`, `GREEN`, or `MISSING` (no
 `test:` commit right before it). A commit listed in red-first-exempt.txt
-(`<full sha> <reason>` per line) prints `exempt` and is skipped.
+(`<full sha> <reason>` per line) at the merge base with BASE prints `exempt`
+and is skipped. One listed only in the branch's own file is skipped too, but
+prints `EXEMPTED ON THIS BRANCH: <sha> <subject> — a maintainer must
+approve` (the workflow copies those lines to its run summary): a branch can
+exempt its own commits, and the maintainer's review of the pull request is
+the control for the exemptions it adds.
 
 Exit 0 when every check is red, 1 otherwise, 2 on bad arguments.
 """
@@ -115,12 +120,10 @@ def changes_code(commit: str) -> bool:
     return any(path.startswith(CODE) and not path.startswith(TESTS) for path in changed_files(commit))
 
 
-def exemptions(root: Path) -> set[str]:
-    path = root / EXEMPT
-    if not path.exists():
-        return set()
+def exemptions(text: str) -> set[str]:
+    """The SHAs an EXEMPT file's text lists; an entry with no reason is an error."""
     found = set()
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -129,6 +132,19 @@ def exemptions(root: Path) -> set[str]:
             raise SystemExit(f"red-first: {EXEMPT} entry {sha} has no reason")
         found.add(sha)
     return found
+
+
+def base_exemptions(base: str) -> set[str]:
+    """The exemptions in EXEMPT at the merge base with `base`; none when it had no such file."""
+    since = git("merge-base", base, "HEAD").strip()
+    shown = subprocess.run(("git", "show", f"{since}:{EXEMPT}"), capture_output=True, text=True, check=False)
+    return exemptions(shown.stdout) if shown.returncode == 0 else set()
+
+
+def branch_exemptions() -> set[str]:
+    """The exemptions in the checked-out tree's EXEMPT."""
+    path = Path(git("rev-parse", "--show-toplevel").strip()) / EXEMPT
+    return exemptions(path.read_text()) if path.exists() else set()
 
 
 def main(argv: list[str]) -> int:
@@ -153,7 +169,8 @@ def main(argv: list[str]) -> int:
     print(f"first commit {first[:9]} {subject}")
     reds = {first: red_at(first, chosen)}
     ok = reds[first]
-    exempt = exemptions(Path(git("rev-parse", "--show-toplevel").strip()))
+    exempt = base_exemptions(base)
+    added = branch_exemptions() - exempt
     for before, commit in itertools.pairwise(commits):
         subject = subjects[commit]
         if not BEHAVIOR_SUBJECT.match(subject) or not changes_code(commit):
@@ -161,6 +178,9 @@ def main(argv: list[str]) -> int:
         line = f"{commit[:9]} {subject}"
         if commit in exempt:
             print(f"exempt {line}")
+            continue
+        if commit in added:
+            print(f"EXEMPTED ON THIS BRANCH: {commit} {subject} — a maintainer must approve")
             continue
         if not TEST_SUBJECT.match(subjects[before]):
             print(f"MISSING {line} (no test: commit right before it)")

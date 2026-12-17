@@ -93,12 +93,28 @@ def test_a_fix_touching_only_tests_or_docs_is_not_checked(repo: Path, capsys: py
     assert "fix:" not in out
 
 
-def test_an_exempt_commit_is_skipped(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_commit_exempt_at_the_merge_base_is_skipped(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     sha = commit("fix: b", {"src/merge_train/a.py": "A = 2\n"})
-    Path("red-first-exempt.txt").write_text(f"# why\n\n{sha} predates the rule\n")
+    # main lists the commit, and the branch merges main.
+    run("checkout", "-q", "-b", "upstream", "base")
+    commit("chore: exempt b", {"red-first-exempt.txt": f"# why\n\n{sha} predates the rule\n"})
+    run("tag", "-f", "base")
+    run("checkout", "-q", "main")
+    run("merge", "-q", "--no-edit", "upstream")
     code, out = check(capsys)
     assert code == 0
     assert out.splitlines()[-1] == f"exempt {sha[:9]} fix: b"
+    assert "EXEMPTED ON THIS BRANCH" not in out
+
+
+def test_a_commit_exempt_only_on_the_branch_is_flagged_for_a_maintainer(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sha = commit("fix: b", {"src/merge_train/a.py": "A = 2\n"})
+    commit("chore: exempt b", {"red-first-exempt.txt": f"{sha} predates the rule\n"})
+    code, out = check(capsys)
+    assert code == 0
+    assert out.splitlines()[-1] == f"EXEMPTED ON THIS BRANCH: {sha} fix: b — a maintainer must approve"
 
 
 def test_other_commit_types_are_not_checked(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
