@@ -636,7 +636,7 @@ class FakeOps:
     def tree_lanes(self, built):
         return self.tree_lanes_by_base.get(built.base, {})
 
-    def local_checks(self, built, members, lanes_=None):
+    def local_checks(self, built, members, lanes_):
         if self.fail_local:
             raise train.Stop("local batch gate failed")
 

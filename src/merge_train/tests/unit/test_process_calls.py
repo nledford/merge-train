@@ -98,7 +98,8 @@ def test_a_batch_runs_the_docs_gates_only_on_a_docs_only_change(
     monkeypatch.setattr(train, "docs_checks", lambda wt, label: asked.append(("docs", wt, label)))
     monkeypatch.setattr(train, "quick_ci", lambda wt, label: asked.append(("quick", wt, label)))
     members = [Member(3, "", "h3", "a"), Member(5, "", "h5", "b")]
-    GitHubBatch(dry_run=False).local_checks(Built("base1", (("c", "t"),)), members)
+    ops, built = GitHubBatch(dry_run=False), Built("base1", (("c", "t"),))
+    ops.local_checks(built, members, ops.tree_lanes(built))
     assert asked == [
         (("lanes", "base1", "HEAD"), Path("/wt/batch")),
         (ran, Path("/wt/batch"), "batch-3-5"),

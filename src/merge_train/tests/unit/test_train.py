@@ -882,26 +882,6 @@ def test_optional_jobs_report_unreadable_jobs(monkeypatch: pytest.MonkeyPatch) -
     }
 
 
-def test_the_batch_lanes_are_the_combined_trees_changes_since_its_base(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = []
-    monkeypatch.setattr(train, "changed_lanes", lambda wt, base, head: seen.append((wt, base, head)) or {"ui": "true"})
-    assert train.GitHubBatch(dry_run=False).tree_lanes(Built("base", (("commit", "tree"),))) == {"ui": "true"}
-    assert seen == [(train.BATCH_WT, "base", "HEAD")]
-
-
-def test_the_batch_gate_runs_the_docs_gate_only_for_docs_only_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
-    ran = []
-    monkeypatch.setattr(train, "target_env", lambda wt: None)
-    monkeypatch.setattr(train, "DOCS_CHECKS", (("true",),))
-    monkeypatch.setattr(train, "docs_checks", lambda wt, label: ran.append(("docs", wt, label)))
-    monkeypatch.setattr(train, "quick_ci", lambda wt, label: ran.append(("quick", wt, label)))
-    ops = train.GitHubBatch(dry_run=False)
-    built = Built("base", (("c1", "t1"), ("c2", "t2")))
-    ops.local_checks(built, _members(1, 2), {"docs-only": "true"})
-    ops.local_checks(built, _members(1, 2), {"docs-only": "false"})
-    assert ran == [("docs", train.BATCH_WT, "batch-1-2"), ("quick", train.BATCH_WT, "batch-1-2")]
-
-
 @pytest.mark.parametrize(
     ("jobs_verdict", "view_status", "expected_verdict", "expected_failed", "expected_why"),
     [

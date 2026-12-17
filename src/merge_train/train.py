@@ -1844,20 +1844,12 @@ def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Bui
         base = ops.main_head()
         ops.await_main(base, members[0].number)
         built = ops.build(base, members)
+        lanes_ = ops.tree_lanes(built)
         try:
-            lanes_ = ops.local_checks(built, members) or {}
+            ops.local_checks(built, members, lanes_)
         except Stop:
             receipt.append(
-                "attempts",
-                attempt_record(
-                    kind,
-                    members,
-                    built,
-                    None,
-                    not_gated,
-                    getattr(ops, "last_lanes", {}),  # pragma: no mutate -- attempt_record treats None as no lanes.
-                    "local-gate-failed",
-                ),
+                "attempts", attempt_record(kind, members, built, None, not_gated, lanes_, "local-gate-failed")
             )
             raise
         if ops.dry_run:
@@ -2207,7 +2199,6 @@ class GitHubBatch:
     def __init__(self, dry_run: bool) -> None:
         self.dry_run = dry_run
         self.live: dict[str, int | None] = {}  # train/ branch → its run id
-        self.last_lanes: dict[str, str] = {}
 
     def main_head(self) -> str:
         def read() -> str | None:
@@ -2230,16 +2221,19 @@ class GitHubBatch:
         say(f"built {' '.join(f'#{m.number}' for m in members)} on {base[:9]}: tree {built.tree[:9]}")
         return built
 
-    def local_checks(self, built: Built, members: list[Member]) -> dict[str, str]:
+    def tree_lanes(self, built: Built) -> dict[str, str]:
+        """The changed-path lanes of the combined tree since its base."""
+        return changed_lanes(BATCH_WT, built.base, "HEAD")
+
+    def local_checks(self, built: Built, members: list[Member], lanes_: dict[str, str]) -> None:
+        """The local gate on the combined tree: the docs gate for a docs-only
+        tree, the quick gate otherwise."""
         target_env(BATCH_WT)
         label = "batch-" + "-".join(str(m.number) for m in members)
-        lane = changed_lanes(BATCH_WT, built.base, "HEAD")
-        self.last_lanes = lane
-        if lane.get("docs-only") == "true" and DOCS_CHECKS:
+        if lanes_.get("docs-only") == "true" and DOCS_CHECKS:
             docs_checks(BATCH_WT, label)
         else:
             quick_ci(BATCH_WT, label)
-        return lane
 
     def new_branch(self) -> str:
         name = f"train/{datetime.now():%Y%m%d-%H%M}"
