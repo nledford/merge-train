@@ -256,6 +256,29 @@ def test_a_batch_that_stops_says_so_in_its_receipt(world: World, monkeypatch: py
     assert (data["outcome"], data["stop"]) == ("stopped", str(stopped.value))
 
 
+def test_a_batch_interrupted_after_its_run_still_records_the_runs_cost(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt isn't a Stop, so nothing ends the run on the way out but
+    `close`, which cancels it and still puts its runner time on the attempt."""
+    state = world.base / "state"
+    monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+    monkeypatch.setattr(train, "RECEIPTS", state / "receipts")
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+
+    def interrupt(gh: FakeGitHub, number: int) -> None:
+        raise KeyboardInterrupt
+
+    world.gh.on_dispatch = lambda gh, run: setattr(gh, "on_read", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        train.run_batch([1, 2], dry_run=False)
+    (path,) = (state / "receipts").iterdir()
+    attempt = json.loads(path.read_text())["attempts"][0]
+    assert (attempt["run_id"], attempt["runner_seconds_complete"]) == (100, True)
+    assert attempt["runner_seconds"] is not None
+
+
 def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(world: World) -> None:
     world.pr(1, "a", "a.txt", "A\n", draft=False)
     world.pr(2, "b", "b.txt", "B\n", draft=False)
