@@ -427,6 +427,8 @@ def _lanes_recorded(outcome: Outcome) -> None:
 @then("the local gate failure is recorded without a CI event")
 def _local_failure_recorded(outcome: Outcome) -> None:
     assert outcome.receipt is not None
+    assert outcome.receipt.data["attempts"][0]["kind"] == "batch"
+    assert outcome.receipt.data["attempts"][0]["lanes"] == {"docs-only": "false", "ui": "true"}
     assert outcome.receipt.data["attempts"][0]["result"] == "local-gate-failed"
     assert outcome.receipt.data["attempts"][0]["ci_event"] == "not-run"
 

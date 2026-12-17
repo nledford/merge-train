@@ -302,8 +302,6 @@ merge_train.train.x_worktree_for__mutmut_27 no tests: no test resolves a worktre
 merge_train.train.xǁConflictǁ__init____mutmut_1 survived: the conflict's message text isn't asserted; #50
 merge_train.train.xǁGitHubBatchǁci__mutmut_70 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁci__mutmut_119 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_121 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_122 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁci__mutmut_123 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁci__mutmut_124 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁci__mutmut_125 survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51

@@ -775,33 +775,49 @@ def test_preflight_refuses_when_a_setting_batching_needs_changed(rules, problem:
     assert any(problem in line for line in preflight_problems(rules))
 
 
-def test_runner_seconds_counts_only_completed_runner_time() -> None:
+def test_runner_seconds_counts_completed_time_and_skips_bad_timestamps() -> None:
     jobs = [
         {"started_at": "2026-12-17T10:00:00Z", "completed_at": "2026-12-17T10:01:30Z"},
         {"started_at": "2026-12-17T10:02:00+00:00", "completed_at": "2026-12-17T10:03:00+00:00"},
         {"started_at": "2026-12-17T10:04:00Z"},
-        {"started_at": "not-a-time", "completed_at": "2026-12-17T10:05:00Z"},
+        {"started_at": "2026-12-17T10:05:00", "completed_at": "2026-12-17T10:06:00Z"},
+        {"started_at": "not-a-time", "completed_at": "2026-12-17T10:07:00Z"},
+        {"started_at": "2026-12-17T10:08:00Z", "completed_at": "2026-12-17T10:08:10Z"},
+        {"started_at": "2026-12-17T10:09:00Z", "completed_at": "2026-12-17T10:10:00"},
+        {"started_at": "2026-12-17T10:00:00+02:00", "completed_at": "2026-12-17T10:01:00Z"},
+        {"started_at": "2026-12-17T10:11:00Z", "completed_at": "2026-12-17T10:11:00.500000Z"},
     ]
-    assert train.runner_seconds(jobs) == 150.0
+    assert train.runner_seconds(jobs) == 7540.5
 
 
 def test_batch_attempt_records_dispatch_split_and_runner_cost() -> None:
-    member = Member(1, "title", H, "feature")
-    built = Built("base", (("commit", "tree"),))
+    members = [Member(n, "title", H, f"feature-{n}") for n in (1, 2)]
+    built = Built("base", (("commit-1", "tree-1"), ("commit-2", "tree-2")))
     result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch", runner_seconds=90.0)
 
-    record = attempt_record("batch", [member], built, result, {"Pull request title"}, {"ui": "true"})
+    record = attempt_record("batch", members, built, result, {"Pull request title"}, {"ui": "true"})
 
+    assert record["kind"] == "batch"
+    assert record["prs"] == [1, 2]
     assert record["ci_event"] == "workflow_dispatch"
     assert record["gated_on_dispatch"] == sorted(REQUIRED_FALLBACK - {"Pull request title"})
-    dry = attempt_record("batch", [member], built, None, {"Pull request title"}, {"ui": "true"})
+    dry = attempt_record("batch", members, built, None, {"Pull request title"}, {"ui": "true"})
     assert dry["ci_event"] == "dry-run"
     assert dry["runner_seconds"] is None
 
     assert record["not_gated_on_dispatch"] == ["Pull request title"]
     assert record["lanes"] == {"ui": "true"}
     assert record["runner_seconds"] == 90.0
-    assert record["runner_seconds_per_pr"] == 90.0
+    assert record["runner_seconds_per_pr"] == 45.0
+
+
+def test_receipt_updates_runner_cost_without_members(tmp_path: Path) -> None:
+    receipt = Receipt(tmp_path / "receipt.json", {})
+    receipt.append("attempts", {"run_id": 7, "prs": [], "runner_seconds": 10.0})
+
+    receipt.update_attempt(7, 40.0)
+
+    assert receipt.data["attempts"][0]["runner_seconds_per_pr"] is None
 
 
 def test_receipt_updates_runner_cost_for_a_completed_run(tmp_path: Path) -> None:
@@ -822,22 +838,141 @@ def test_receipt_updates_runner_cost_for_a_completed_run(tmp_path: Path) -> None
     assert receipt.data["attempts"][0]["runner_seconds_per_pr"] == 20.0
 
 
-def test_optional_jobs_extend_the_recorded_runner_time(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_optional_jobs_return_the_complete_accounting_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     jobs = [
         {
-            "name": "Optional",
+            "name": "Optional failure",
             "status": "completed",
-            "conclusion": "success",
+            "conclusion": "failure",
             "started_at": "2026-12-17T10:00:00Z",
             "completed_at": "2026-12-17T10:02:00Z",
-        }
+        },
+        {"name": "Optional queued", "status": "queued", "conclusion": ""},
     ]
     monkeypatch.setattr(train, "read_jobs", lambda run, required: (jobs, train.JobsVerdict(MainCI.GREEN)))
+    monkeypatch.setattr(train, "OPTIONAL_WAIT_S", 0)
+    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 1.0)).__next__)
     result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch")
 
     summary = train.GitHubBatch(dry_run=False).optional_results(result)
 
-    assert summary["runner_seconds"] == 120.0
+    assert summary == {
+        "run_id": 7,
+        "failed": ["Optional failure"],
+        "unfinished": ["Optional queued"],
+        "runner_seconds": 120.0,
+    }
+
+
+def test_optional_jobs_report_unreadable_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "read_jobs", lambda run, required: None)
+    monkeypatch.setattr(train, "OPTIONAL_WAIT_S", 0)
+    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 1.0)).__next__)
+    result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch")
+
+    summary = train.GitHubBatch(dry_run=False).optional_results(result)
+
+    assert summary == {
+        "run_id": 7,
+        "failed": [],
+        "unfinished": ["(jobs unreadable)"],
+        "runner_seconds": 0.0,
+    }
+
+
+def test_batch_local_gate_failure_retains_lane_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    ops = train.GitHubBatch(dry_run=False)
+    lanes_ = {"docs-only": "false", "ui": "true"}
+    monkeypatch.setattr(train, "target_env", lambda wt: None)
+    monkeypatch.setattr(train, "changed_lanes", lambda wt, base, head: lanes_)
+
+    def fail(wt, label):
+        raise Stop("local gate failed")
+
+    monkeypatch.setattr(train, "quick_ci", fail)
+    with pytest.raises(Stop, match="local gate failed"):
+        ops.local_checks(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
+
+    assert ops.last_lanes == lanes_
+
+
+@pytest.mark.parametrize(
+    ("jobs_verdict", "view_status", "expected_verdict", "expected_failed", "expected_why"),
+    [
+        pytest.param(
+            JobsVerdict(MainCI.PENDING, dropped=("Check (ubuntu-latest)",)),
+            "in_progress",
+            CIVerdict.ABANDONED,
+            (),
+            "GitHub never started Check (ubuntu-latest)",
+            id="dropped-required-job",
+        ),
+        pytest.param(
+            JobsVerdict(MainCI.GREEN),
+            "completed",
+            CIVerdict.GREEN,
+            (),
+            "",
+            id="green",
+        ),
+        pytest.param(
+            JobsVerdict(MainCI.RED),
+            "completed",
+            CIVerdict.RED,
+            ("Check (ubuntu-latest)",),
+            "",
+            id="red",
+        ),
+        pytest.param(
+            JobsVerdict(MainCI.PENDING),
+            "completed",
+            CIVerdict.ABANDONED,
+            (),
+            "the run ended with no verdict on the required jobs",
+            id="completed-without-verdict",
+        ),
+    ],
+)
+def test_batch_ci_results_preserve_each_verdict_and_accounting(
+    monkeypatch: pytest.MonkeyPatch,
+    jobs_verdict: JobsVerdict,
+    view_status: str,
+    expected_verdict: CIVerdict,
+    expected_failed: tuple[str, ...],
+    expected_why: str,
+) -> None:
+    ops = train.GitHubBatch(dry_run=False)
+    monkeypatch.setattr(ops, "new_branch", lambda: "train/x")
+    monkeypatch.setattr(ops, "find_run", lambda branch, commit: {"databaseId": 7})
+    monkeypatch.setattr(train, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(
+        train,
+        "git",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    jobs = [
+        {
+            "name": "Check (ubuntu-latest)",
+            "status": "completed",
+            "conclusion": "failure" if expected_verdict is CIVerdict.RED else "success",
+            "started_at": "2026-12-17T10:00:00Z",
+            "completed_at": "2026-12-17T10:01:00Z",
+        }
+    ]
+    monkeypatch.setattr(train, "read_retrying", lambda what, read: {"status": view_status})
+    monkeypatch.setattr(train, "read_jobs", lambda run, required: (jobs, jobs_verdict))
+    monkeypatch.setattr(train, "CI_REPORT_S", 60)
+    monkeypatch.setattr(train, "watch", lambda: None)
+    monkeypatch.setattr(train.time, "sleep", lambda _: None)
+
+    result = ops.ci(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
+
+    assert result.verdict is expected_verdict
+    assert result.run_id == 7
+    assert result.branch == "train/x"
+    assert result.failed == expected_failed
+    assert result.why == expected_why
+    assert result.runner_seconds == 60.0
 
 
 def test_batch_ci_keeps_runner_time_when_no_verdict_arrives(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -976,6 +1111,27 @@ def receipt(tmp_path: Path) -> Receipt:
 G, R, A = CIVerdict.GREEN, CIVerdict.RED, CIVerdict.ABANDONED
 
 
+def test_finishing_a_batch_updates_attempt_cost_and_optional_receipt(receipt: Receipt) -> None:
+    ops = FakeOps([G])
+    ops.finish = lambda result, wait_optional: {
+        "run_id": result.run_id,
+        "failed": ["Optional failure"],
+        "unfinished": [],
+        "runner_seconds": 120.0,
+    }
+
+    land_batch(_members(1, 2), [], ops, receipt)
+
+    assert receipt.data["attempts"][0]["runner_seconds"] == 120.0
+    assert receipt.data["attempts"][0]["runner_seconds_per_pr"] == 60.0
+    assert receipt.data["optional"] == {
+        "run_id": 1,
+        "failed": ["Optional failure"],
+        "unfinished": [],
+        "runner_seconds": 120.0,
+    }
+
+
 def test_a_green_batch_merges_in_order_and_gates_only_its_last_commit(receipt: Receipt) -> None:
     ops = FakeOps([G])
     land_batch(_members(1, 2), [], ops, receipt)
@@ -1077,6 +1233,11 @@ def test_a_build_conflict_falls_back_to_single_prs_in_order(receipt: Receipt) ->
     land_batch(_members(1, 2), single, ops, receipt)
     assert ops.runs == 0
     assert ops.single == [1, 2, 3]
+    assert receipt.data["comparison"]["batch"] == [
+        {"pr": 1, "action": "single"},
+        {"pr": 2, "action": "single"},
+        {"pr": 3, "action": "single"},
+    ]
     assert receipt.data["outcome"] == "single"
 
 
