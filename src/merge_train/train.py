@@ -2186,12 +2186,15 @@ def required_buckets(pr: int) -> list[dict] | None:
 
 
 def worktree_for(branch: str) -> str | None:
-    """The name of the worktree under the worktrees folder with `branch` checked out."""
+    """The name of the worktree under the worktrees folder with `branch` checked
+    out. git lists real paths, so both sides compare resolved: a worktrees
+    folder configured through a symlink still matches."""
+    folder = WORKTREES.resolve()
     path = None
     for line in git("worktree", "list", "--porcelain").stdout.splitlines():
         if line.startswith("worktree "):
             path = Path(line.removeprefix("worktree "))
-        elif line == f"branch refs/heads/{branch}" and path is not None and path.parent == WORKTREES:
+        elif line == f"branch refs/heads/{branch}" and path is not None and path.parent.resolve() == folder:
             return path.name
     return None
 
