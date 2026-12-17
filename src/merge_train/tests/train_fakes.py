@@ -36,7 +36,11 @@ REAL_RUN = subprocess.run
 
 
 def job(name: str, status: str = "completed", conclusion: str | None = "success", **extra) -> dict:
-    return {"name": name, "status": status, "conclusion": conclusion, **extra}
+    """A job as GitHub's jobs API gives it: a finished one has its start and end."""
+    times = (
+        {"started_at": "2026-12-17T10:00:00Z", "completed_at": "2026-12-17T10:01:00Z"} if status == "completed" else {}
+    )
+    return {"name": name, "status": status, "conclusion": conclusion, **times, **extra}
 
 
 def green_run(*replace: dict, without: tuple[str, ...] = ()) -> list[dict]:
@@ -488,10 +492,11 @@ class FakeGitHub:
                 return self.rest_merge(int(path.split("/")[-2]), rest)
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
                 return self.rules
-            case ("api", path) if "/actions/runs/" in path and path.endswith("/jobs?per_page=100"):
+            case ("api", path) if "/actions/runs/" in path and path.split("&")[0].endswith("/jobs?per_page=100"):
                 run_id = int(path.split("/")[-2])
                 if run_id in self.dispatched:
-                    return {"jobs": self.dispatched[run_id]["jobs"]}
+                    jobs = self.dispatched[run_id]["jobs"]
+                    return {"total_count": len(jobs), "jobs": jobs}
                 jobs, _ = self.attempts[min(self.attempt, len(self.attempts) - 1)]
                 if self.clock.monotonic() < self.main_ready_at:
                     jobs = [{**j, "status": "in_progress", "conclusion": None} for j in jobs]
@@ -611,6 +616,12 @@ class FakeOps:
         self.single: list[int] = []
         self.planned: dict[int, str] = {}
         self.contains_tip = False
+        self.tree_lanes_by_base: dict[str, dict[str, str]] = {}
+        self.costs: dict[int, train.RunCost] = {}  # run id → what finish reads of its jobs
+        self.optional_summary: dict | None = None  # finish's optional summary, when waited for
+        self.pr_costs: dict[int, train.RunCost] = {}  # PR → what its own CI runs used
+        self.fail_local = False
+        self.gated_locally: list[str] = []  # the tree each local gate ran on
 
     def main_head(self):
         return self.main
@@ -631,8 +642,13 @@ class FakeOps:
             steps.append((f"c{'+'.join(done)}@{base}", tree))
         return Built(base, tuple(steps))
 
-    def local_checks(self, built, members):
-        pass
+    def tree_lanes(self, built):
+        return self.tree_lanes_by_base.get(built.base, {})
+
+    def local_checks(self, built, members, lanes_):
+        self.gated_locally.append(built.tree)
+        if self.fail_local:
+            raise train.Stop("local batch gate failed")
 
     def ci(self, built, members):
         self.runs += 1
@@ -645,7 +661,12 @@ class FakeOps:
 
     def finish(self, result, wait_optional):
         self.finished.append((result.run_id, wait_optional))
-        return {"run_id": result.run_id, "failed": [], "unfinished": []}
+        optional = (
+            (self.optional_summary or {"run_id": result.run_id, "failed": [], "unfinished": []})
+            if wait_optional
+            else None
+        )
+        return train.Finished(optional, self.costs.get(result.run_id))
 
     def heads(self, members):
         return {m.number: self.heads_now.get(m.number) for m in members}
@@ -678,6 +699,9 @@ class FakeOps:
 
     def land_single(self, member):
         self.single.append(member.number)
+
+    def pr_cost(self, member):
+        return self.pr_costs.get(member.number, train.RunCost(None, False))
 
 
 def members(*numbers: int) -> list[Member]:

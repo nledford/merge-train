@@ -9,7 +9,7 @@ Lands a GitHub repository's pull requests one at a time, or in batches of up to 
 - a merge is pinned to the tested head, and main's tree must equal the tested tree after it;
 - at most a configured number of open PRs count (parked ones don't), and reviews and failed checks are said once.
 
-A batch squashes its PRs onto main in a worktree, runs the local gate and a dispatched CI run on the combined tree, then merges each PR pinned to its tested head; main moving meanwhile rebuilds and retests, and a red batch retests one PR alone. Each batch leaves a JSON receipt.
+A batch squashes its PRs onto main in a worktree, runs the local gate and a dispatched CI run on the combined tree, then merges each PR pinned to its tested head; main moving meanwhile rebuilds and retests, and a red batch retests one PR alone. Each batch leaves a JSON receipt. Run `merge-train run --batch --dry-run PR...` during the soak period: it performs the local build only and writes an audit receipt without pushing, dispatching, or merging.
 
 ## Install
 
@@ -53,6 +53,8 @@ The file is checked once at start: an unknown key, a wrong type or a check named
 |`merge-train review WORKTREE CONTEXT [BASE]`|CodeRabbit's local review and, with `SECOND_REVIEW=1`, the second review|
 |`merge-train second-review WORKTREE BASE CONTEXT [MODEL] [CAP]`|A second adversarial review by another model, through `omp`|
 
+The receipt's `comparison` has one row per PR, in the order asked for: what the serial train does (`land-singly`) and the runner time of the PR's own pull-request CI runs on its head (`serial_runner_seconds`), against the batch's plan (`batch`, `merge-directly`, `land-singly`, or `pending` for a PR the train never reached) and `why` it lands outside the batch. A dry run records the same plan. Each attempt records its own combined tree's changed-path lanes; a dispatched attempt also records required versus non-gating checks and `runner_seconds`, the wall-clock time its jobs ran (not billed minutes), read once the run has ended, with its per-PR share. A runner time GitHub couldn't report is `null`, never 0, and `runner_seconds_complete: false` marks a figure that is a lower bound (a run or job still going, or more jobs or runs than one page). Keep one receipt per queue during the soak and compare the batch decisions with the serial train before removing `--dry-run`.
+
 Every progress line starts with the command's name (`train: `); `train: STOP` means it stopped and the rest didn't run. `python -m merge_train …` works the same way.
 
 ## Development
@@ -67,7 +69,9 @@ Every workflow is a [`just`](https://just.systems) recipe, and CI runs the same 
 |`just test-unit`, `test-integration`, `test-features`|The decisions with a fake GitHub; real git in throwaway repositories; the rules as Given/When/Then scenarios (pytest-bdd)|
 |`just test`|All three suites|
 |`just mutants [base]`, `just mutants-full`|mutmut on the lines changed since `base` (default `origin/main`), against `mutants-baseline.txt`; on everything|
-|`just red-first [base]`|Checks a behavior branch's first commit is a `test:` commit whose tests fail|
+|`just mutants-baseline`|mutmut on every mutant `mutants-baseline.txt` lists: fails when one is caught now or no longer exists (weekly in CI)|
+|`just mutants-rekey`|Renames the baseline's entries to the current mutmut names, matched by each entry's fingerprint|
+|`just red-first [base]`|Checks a behavior branch's first commit is a `test:` commit whose tests fail, and every later behavior commit follows a red `test:` commit|
 |`just check-pr-title TITLE`|Checks a title is a Conventional Commit|
 |`just verify`|`fmt-check`, `lint`, `test` and `build`: run before a push|
 |`just build`, `just install`|Builds the wheel and sdist into `dist/`; installs the wheel as the `merge-train` tool|

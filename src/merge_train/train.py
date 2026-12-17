@@ -85,8 +85,9 @@ import selectors
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
@@ -495,6 +496,30 @@ def rate_limited_for(pr: dict, asked: str) -> int | None:
 def lanes(out: str) -> dict[str, str]:
     """`scripts/changed-paths.sh`'s `key=value` lines, as CI reads them."""
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def job_seconds(job: dict) -> float | None:
+    """A job's wall-clock runner time (queue time excluded); None unless it
+    has a start and an end that parse."""
+    started, completed = job.get("started_at"), job.get("completed_at")
+    if not isinstance(started, str) or not isinstance(completed, str):
+        return None
+    try:
+        start = datetime.fromisoformat(started)
+        end = datetime.fromisoformat(completed)
+    except ValueError:
+        return None
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=UTC)
+    return max((end - start).total_seconds(), 0.0)
+
+
+def runner_seconds(jobs: list[dict]) -> float:
+    """Wall-clock runner time in the jobs that have both a start and an end:
+    not GitHub's billed minutes, which round each job up."""
+    return sum(s for s in map(job_seconds, jobs) if s is not None)
 
 
 class MainCI(enum.Enum):
@@ -1048,6 +1073,19 @@ def read_jobs(run: dict, required: frozenset[str]) -> tuple[list[dict], JobsVerd
     return jobs, judge_jobs(jobs, required, not_acquired, time.time(), run.get("status") == "completed")
 
 
+def run_cost(run_id: int, ended: bool) -> RunCost:
+    """What a run's jobs used, read once (`ended`: the run had completed).
+    Unknown when the jobs can't be read; partial when the run hadn't ended,
+    a job hadn't finished, or GitHub has more jobs than its one page."""
+    answer = gh_json("api", f"repos/{'/'.join(REPO)}/actions/runs/{run_id}/jobs?per_page=100&filter=all")
+    if not isinstance(answer, dict) or not isinstance(jobs := answer.get("jobs"), list):
+        return RunCost(None, False)
+    jobs = [j for j in jobs if isinstance(j, dict)]
+    whole = answer.get("total_count") == len(jobs)
+    timed = [job_seconds(j) for j in jobs]
+    return RunCost(sum(s for s in timed if s is not None), ended and whole and None not in timed)
+
+
 def rerun_dropped(run: dict, verdict: JobsVerdict, sha: str) -> float:
     """A required job GitHub never started: rerun the run's failed jobs
     (`gh run rerun --failed`) when the run is done and no rerun is under way
@@ -1428,6 +1466,7 @@ MAX_REBUILDS = 2  # a combined tree is rebuilt at most this often (main moved, r
 CI_REPORT_S = 3 * 3600  # a combined run with no verdict by then is abandoned
 DISPATCH_FIND_S = 5 * 60  # time for a dispatched run to show in the runs list
 OPTIONAL_WAIT_S = 45 * 60  # after a green batch lands, time for the optional jobs before the run is canceled
+PR_RUNS_LISTED = 20  # a PR head's pull_request runs read for its cost; that many means there may be more
 READ_DEADLINE_S = 15 * 60
 READ_RETRY_S = 30
 BATCH_WT = WORKTREES / "train-batch"
@@ -1495,6 +1534,26 @@ class CIResult:
     @property
     def green(self) -> bool:
         return self.verdict is CIVerdict.GREEN
+
+
+@dataclass(frozen=True)
+class RunCost:
+    """The runner time a CI run's jobs used: wall-clock seconds from each
+    job's start to its end, not GitHub's billed minutes. `seconds` is None
+    when the jobs couldn't be read (unknown, never zero); `complete` only when
+    the run had ended and every job it listed had finished, else a lower bound."""
+
+    seconds: float | None
+    complete: bool
+
+
+@dataclass(frozen=True)
+class Finished:
+    """What `finish` leaves of a combined run: its optional jobs' summary
+    (None unless waited for) and its jobs' cost (None when no run was found)."""
+
+    optional: dict | None
+    cost: RunCost | None
 
 
 def parse_batch(args: list[str]) -> list[int] | None:
@@ -1598,6 +1657,24 @@ def plan_batch(
     if len(batch) < 2:
         return [], list(order)
     return batch, single
+
+
+def plan_reasons(
+    order: list[int], batch: list[int], main_conflicts: set[int], pair_conflicts: set[frozenset[int]]
+) -> dict[int, str]:
+    """Why each PR outside `batch` (as `plan_batch` made it) lands singly."""
+    why: dict[int, str] = {}
+    for n in order:
+        if n in batch:
+            continue
+        partners = sorted(m for pair in pair_conflicts if n in pair for m in pair if m != n)
+        if n in main_conflicts:
+            why[n] = "conflicts with main"
+        elif partners:
+            why[n] = "conflicts with " + ", ".join(f"#{m}" for m in partners)
+        else:
+            why[n] = "no batch of two or more"
+    return why
 
 
 def split_on_conflict(members: list[Member], index: int) -> tuple[list[Member], list[Member]]:
@@ -1765,8 +1842,52 @@ class Receipt:
         self.data[key].append(item)
         self.write()
 
+    def plan(self, pr: int, action: str, why: str | None = None) -> None:
+        """Set the batch's action for a PR in the comparison (and why, if given)."""
+        for row in (self.data.get("comparison") or {}).get("prs", []):
+            if row["pr"] == pr:
+                row["batch"] = action
+                if why is not None:
+                    row["why"] = why
+                self.write()
+                return
 
-def attempt_record(kind: str, members: list[Member], built: Built, result: CIResult | None, not_gated) -> dict:
+    def record_cost(self, run_id: int, cost: RunCost) -> None:
+        """Put a run's cost on the attempt that dispatched it."""
+        for attempt in reversed(self.data["attempts"]):
+            if attempt.get("run_id") == run_id:
+                seconds = cost.seconds
+                attempt["runner_seconds"] = seconds
+                attempt["runner_seconds_per_pr"] = None if seconds is None else seconds / len(attempt["prs"])
+                attempt["runner_seconds_complete"] = cost.complete
+                self.write()
+                return
+
+
+def comparison_row(pr: int, batch_action: str, why: str | None, serial_cost: RunCost) -> dict:
+    """A PR's row in the receipt's comparison: what the serial train would do
+    (rebase, gate and land it alone, at the runner time of its own CI runs)
+    against what the batch plans for it, and why it lands outside the batch
+    (None for a batch member)."""
+    return {
+        "pr": pr,
+        "serial": "land-singly",
+        "serial_runner_seconds": serial_cost.seconds,
+        "serial_runner_seconds_complete": serial_cost.complete,
+        "batch": batch_action,
+        "why": why,
+    }
+
+
+def attempt_record(
+    kind: str,
+    members: list[Member],
+    built: Built,
+    result: CIResult | None,
+    not_gated,
+    lanes_: dict[str, str] | None = None,
+    result_name: str | None = None,
+) -> dict:
     return {
         "kind": kind,
         "prs": [m.number for m in members],
@@ -1779,11 +1900,27 @@ def attempt_record(kind: str, members: list[Member], built: Built, result: CIRes
         "combined_tree": built.tree,
         "branch": result.branch if result else None,
         "run_id": result.run_id if result else None,
-        "result": result.verdict.value if result else "dry-run",
+        "result": result.verdict.value if result else result_name or "dry-run",
         "failed_jobs": list(result.failed) if result else [],
         "why": result.why if result else "",
+        "ci_event": "workflow_dispatch" if result else ("dry-run" if result_name is None else "not-run"),
+        "gated_on_dispatch": sorted(REQUIRED_FALLBACK - set(not_gated)),
         "not_gated_on_dispatch": sorted(not_gated),
+        "lanes": None if lanes_ is None else dict(sorted(lanes_.items())),
+        # Filled in by `record_cost` once the run has ended; unknown until then.
+        "runner_seconds": None,
+        "runner_seconds_per_pr": None,
+        "runner_seconds_complete": False,
     }
+
+
+def end_run(result: CIResult, wait_optional: bool, ops, receipt: Receipt) -> dict | None:
+    """Done with a combined run: finish it and put its cost on its attempt.
+    The optional jobs' summary (None unless waited for)."""
+    done = ops.finish(result, wait_optional=wait_optional)
+    if done.cost is not None:
+        receipt.record_cost(result.run_id, done.cost)
+    return done.optional
 
 
 def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Built, CIResult | None]:
@@ -1798,23 +1935,35 @@ def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Bui
         base = ops.main_head()
         ops.await_main(base, members[0].number)
         built = ops.build(base, members)
-        ops.local_checks(built, members)
+        lanes_ = None
+        try:
+            lanes_ = ops.tree_lanes(built)
+            ops.local_checks(built, members, lanes_)
+        except Stop:
+            receipt.append(
+                "attempts", attempt_record(kind, members, built, None, not_gated, lanes_, "local-gate-failed")
+            )
+            raise
         if ops.dry_run:
-            receipt.append("attempts", attempt_record(kind, members, built, None, not_gated))
+            receipt.append("attempts", attempt_record(kind, members, built, None, not_gated, lanes_))
             return built, None
         result = ops.ci(built, members)
-        receipt.append("attempts", attempt_record(kind, members, built, result, not_gated))
+        receipt.append("attempts", attempt_record(kind, members, built, result, not_gated, lanes_))
         if result.verdict is CIVerdict.RED:
-            ops.finish(result, wait_optional=False)
+            end_run(result, False, ops, receipt)
             return built, result
         if result.verdict is CIVerdict.ABANDONED:
-            ops.finish(result, wait_optional=False)
+            end_run(result, False, ops, receipt)
             say(f"combined run {result.run_id} abandoned ({result.why}); rebuilding")
             continue
-        gate = merge_gate({m.number: m.head for m in members}, ops.heads(members), base, ops.main_head())
+        try:
+            gate = merge_gate({m.number: m.head for m in members}, ops.heads(members), base, ops.main_head())
+        except Stop:
+            end_run(result, False, ops, receipt)
+            raise
         if gate is Gate.MERGE:
             return built, result
-        ops.finish(result, wait_optional=False)
+        end_run(result, False, ops, receipt)
         if gate is Gate.HEAD_CHANGED:
             raise Stop(f"{gate.value} (tested {', '.join(f'#{m.number}' for m in members)}); nothing merged")
         say(f"main moved from {base[:9]} while run {result.run_id} ran; rebuilding on the new main")
@@ -1901,8 +2050,10 @@ def bisect(members: list[Member], red: CIResult, ops, receipt: Receipt) -> Stop:
         }
     )
     if verdict.land is not None:
-        merge_all([member], built, alone, ops, receipt)
-        receipt.update(optional=ops.finish(alone, wait_optional=True))
+        try:
+            merge_all([member], built, alone, ops, receipt)
+        finally:
+            receipt.update(optional=end_run(alone, receipt.data["outcome"] == "running", ops, receipt))
     receipt.update(outcome="red")
     failed = ", ".join(red.failed) or red.why
     if verdict.culprit == candidate:
@@ -1915,18 +2066,44 @@ def bisect(members: list[Member], red: CIResult, ops, receipt: Receipt) -> Stop:
     return Stop(f"#{candidate} passed alone and merged; one of {suspects} (or the two together) fails: {failed}")
 
 
-def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt) -> None:
+def land_batch(
+    batch: list[Member],
+    single: list[Member],
+    ops,
+    receipt: Receipt,
+    order: list[int] | None = None,
+    why: Mapping[int, str] | None = None,
+) -> None:
     """Land `batch` as one tested tree, then each of `single` on its own. A
     conflict while building shrinks the batch (the rest lands singly); a red
-    batch is bisected and stops the train."""
-    order = {m.number: i for i, m in enumerate([*batch, *single])}
+    batch is bisected and stops the train. The receipt's comparison has a row
+    per PR in `order` (the order asked for; by default the batch, then the
+    singles), with `why` a PR lands outside the batch."""
+    asked = order or [m.number for m in (*batch, *single)]
+    position = {n: i for i, n in enumerate(asked)}
+    by_number = {m.number: m for m in (*batch, *single)}
+    receipt.update(
+        comparison={
+            "prs": [
+                comparison_row(
+                    n,
+                    "batch" if by_number[n] in batch else "pending",
+                    (why or {}).get(n),
+                    ops.pr_cost(by_number[n]),
+                )
+                for n in asked
+            ],
+        }
+    )
     while batch:
         try:
             built, result = settle(batch, ops, receipt, "batch")
         except Conflict as conflict:
             batch, rest = split_on_conflict(batch, conflict.index)
-            single = sorted([*rest, *single], key=lambda m: order[m.number])
+            single = sorted([*rest, *single], key=lambda m: position[m.number])
             receipt.update(batch=[m.number for m in batch], single=[m.number for m in single])
+            for m in rest:
+                receipt.plan(m.number, "pending", f"the batch didn't build: {conflict}")
             say(f"{conflict}; {len(rest)} PR(s) fall back to landing singly")
             continue
         if result is None:
@@ -1944,7 +2121,7 @@ def land_batch(batch: list[Member], single: list[Member], ops, receipt: Receipt)
         try:
             merge_all(batch, built, result, ops, receipt)
         finally:
-            receipt.update(optional=ops.finish(result, wait_optional=receipt.data["outcome"] == "running"))
+            receipt.update(optional=end_run(result, receipt.data["outcome"] == "running", ops, receipt))
         receipt.update(outcome="landed")
         break
     for member in single:
@@ -1964,6 +2141,7 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
     tip = ops.main_head()
     view = ops.reread(member.number)
     direct = merge_refusal(view, member.head) is None and ops.contains(member.head, tip) and ops.required_green(member)
+    receipt.plan(member.number, "merge-directly" if direct else "land-singly")
     if ops.dry_run:
         say(
             f"dry run: #{member.number} would {'merge directly' if direct else 'land singly (rebase, quick-ci, auto-merge)'}"
@@ -2106,12 +2284,15 @@ def required_buckets(pr: int) -> list[dict] | None:
 
 
 def worktree_for(branch: str) -> str | None:
-    """The name of the worktree under the worktrees folder with `branch` checked out."""
+    """The name of the worktree under the worktrees folder with `branch` checked
+    out. git lists real paths, so both sides compare resolved: a worktrees
+    folder configured through a symlink still matches."""
+    folder = WORKTREES.resolve()
     path = None
     for line in git("worktree", "list", "--porcelain").stdout.splitlines():
         if line.startswith("worktree "):
             path = Path(line.removeprefix("worktree "))
-        elif line == f"branch refs/heads/{branch}" and path is not None and path.parent == WORKTREES:
+        elif line == f"branch refs/heads/{branch}" and path is not None and path.parent.resolve() == folder:
             return path.name
     return None
 
@@ -2146,11 +2327,16 @@ class GitHubBatch:
         say(f"built {' '.join(f'#{m.number}' for m in members)} on {base[:9]}: tree {built.tree[:9]}")
         return built
 
-    def local_checks(self, built: Built, members: list[Member]) -> None:
+    def tree_lanes(self, built: Built) -> dict[str, str]:
+        """The changed-path lanes of the combined tree since its base."""
+        return changed_lanes(BATCH_WT, built.base, "HEAD")
+
+    def local_checks(self, built: Built, members: list[Member], lanes_: dict[str, str]) -> None:
+        """The local gate on the combined tree: the docs gate for a docs-only
+        tree, the quick gate otherwise."""
         target_env(BATCH_WT)
         label = "batch-" + "-".join(str(m.number) for m in members)
-        lane = changed_lanes(BATCH_WT, built.base, "HEAD")
-        if lane.get("docs-only") == "true" and DOCS_CHECKS:
+        if lanes_.get("docs-only") == "true" and DOCS_CHECKS:
             docs_checks(BATCH_WT, label)
         else:
             quick_ci(BATCH_WT, label)
@@ -2220,15 +2406,14 @@ class GitHubBatch:
             time.sleep(10)
         return None
 
-    def finish(self, result: CIResult, wait_optional: bool) -> dict | None:
+    def finish(self, result: CIResult, wait_optional: bool) -> Finished:
         """Done with a combined run: after a batch landed, give its optional
         jobs (but the full mutation run) up to OPTIONAL_WAIT_S and log their
-        failures; then cancel what still runs and delete the branch."""
+        failures; then cancel what still runs, read its cost and delete the branch."""
         summary_: dict | None = None
         if result.run_id and wait_optional:
             summary_ = self.optional_results(result)
-        self.drop(result.branch)
-        return summary_
+        return Finished(summary_, self.drop(result.branch))
 
     def optional_results(self, result: CIResult) -> dict:
         deadline = time.monotonic() + OPTIONAL_WAIT_S
@@ -2252,21 +2437,29 @@ class GitHubBatch:
                 return {"run_id": result.run_id, "failed": [], "unfinished": ["(jobs unreadable)"]}
             time.sleep(POLL_S)
 
-    def drop(self, branch: str) -> None:
+    def drop(self, branch: str) -> RunCost | None:
+        """Cancel the branch's run, wait (up to two minutes) for it to end,
+        then read what its jobs used; delete the branch. None when no run was
+        found for it."""
         run_id = self.live.pop(branch, None)
+        cost = None
         if run_id:
             # A run that ended meanwhile refuses the cancel; that's fine.
             run("gh", "run", "cancel", str(run_id), check=False)  # pragma: no mutate (check=None is as falsy)
+            ended = False
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
                 view = gh_json("run", "view", str(run_id), "--json", "status")
                 if isinstance(view, dict) and view.get("status") == "completed":
+                    ended = True
                     break
                 time.sleep(10)
+            cost = run_cost(run_id, ended)
         if branch:
             done = git("push", "-q", "origin", "--delete", branch, check=False)
             if done.returncode and "remote ref does not exist" not in done.stderr:
                 say(f"couldn't delete {branch}: {done.stderr.strip()[-200:]}")
+        return cost
 
     def heads(self, members: list[Member]) -> dict[int, str | None]:
         found = {}
@@ -2323,15 +2516,46 @@ class GitHubBatch:
         except Stop:
             return {}
 
+    def pr_cost(self, member: Member) -> RunCost:
+        """What the PR's own pull_request runs of the CI workflow on its head
+        used: the runner time the serial train spends on it when its head
+        needs no rebase (a rebase runs it again).
+        Partial when a run is still going, a run's jobs can't be read, or more
+        runs exist than listed; unknown when no run's jobs can be read."""
+        listed = PR_RUNS_LISTED
+        runs = gh_json(
+            "run", "list", "--workflow", CONFIG.workflow, "--commit", member.head, "--event", "pull_request",
+            "--limit", str(listed), "--json", "databaseId,status",
+        )  # fmt: skip
+        if not isinstance(runs, list):
+            return RunCost(None, False)
+        known: list[float] = []
+        complete = len(runs) < listed
+        for r in runs:
+            run_id = r.get("databaseId") if isinstance(r, dict) else None
+            cost = run_cost(run_id, r.get("status") == "completed") if isinstance(run_id, int) else None
+            if cost is None or cost.seconds is None:
+                complete = False
+                continue
+            known.append(cost.seconds)
+            complete = complete and cost.complete
+        return RunCost(sum(known), complete) if known else RunCost(None, False)
+
     def land_single(self, member: Member) -> None:
         name = worktree_for(member.branch)
         if name is None:
             raise Stop(f"#{member.number} must land singly, but no worktree under {WORKTREES} has {member.branch}")
         land(name, False)
 
-    def close(self) -> None:
-        for branch in list(self.live):
-            self.drop(branch)
+    def close(self, receipt: Receipt) -> None:
+        """Drop the runs still live (an unexpected exit left them), putting
+        each one's cost on its attempt, and remove the batch worktree."""
+        for branch, run_id in list(self.live.items()):
+            cost = self.drop(branch)
+            # `drop` returns a cost exactly when the branch had a run id, so
+            # `or` for `and` can't change what is recorded.
+            if run_id and cost is not None:  # pragma: no mutate
+                receipt.record_cost(run_id, cost)
         if BATCH_WT.is_dir():
             git("worktree", "remove", "--force", str(BATCH_WT), check=False)
 
@@ -2417,14 +2641,21 @@ def run_batch(numbers: list[int], dry_run: bool) -> None:
         )
         ops = GitHubBatch(dry_run)
         try:
-            land_batch([members[n] for n in batch], [members[n] for n in single], ops, receipt)
+            land_batch(
+                [members[n] for n in batch],
+                [members[n] for n in single],
+                ops,
+                receipt,
+                order=numbers,
+                why=plan_reasons(numbers, batch, with_main, pairs),
+            )
         except Stop as stop:
             receipt.update(
                 stop=str(stop), outcome="stopped" if receipt.data["outcome"] == "running" else receipt.data["outcome"]
             )
             raise
         finally:
-            ops.close()
+            ops.close(receipt)
             receipt.update(finished=datetime.now().astimezone().isoformat(timespec="seconds"))
         say(f"receipt {receipt.path}")
 

@@ -41,4 +41,17 @@ jobs:
       - env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: git checkout -q --detach "$HEAD_SHA"
-      - run: just red-first origin/main
+      # `shell: bash` sets pipefail, so red-first's failure fails the step.
+      - shell: bash
+        run: just red-first origin/main | tee "$RUNNER_TEMP/red-first.log"
+      # Commits the branch exempts in its own red-first-exempt.txt pass the
+      # check; the run summary lists them for the maintainer to approve.
+      - if: always()
+        run: |
+          grep '^EXEMPTED ON THIS BRANCH: ' "$RUNNER_TEMP/red-first.log" > "$RUNNER_TEMP/exempted.txt" || exit 0
+          {
+            echo '### Commits this branch exempts from red-first: a maintainer must approve each'
+            echo '```text'
+            cat "$RUNNER_TEMP/exempted.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

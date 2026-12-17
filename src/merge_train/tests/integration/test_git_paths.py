@@ -190,6 +190,20 @@ def test_a_rebase_onto_main_keeps_git_quiet_and_unattended(world: World, monkeyp
     assert seen and all(k.get("capture_output") is True and k.get("check") is False for k in seen)
 
 
+def test_a_prs_worktree_is_found_when_the_root_is_reached_through_a_symlink(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git lists worktrees by their real path; a configured root that goes
+    through a symlink (macOS's /tmp, a linked checkout) must still find them."""
+    link = world.base / "link"
+    link.symlink_to(world.root)
+    monkeypatch.setattr(train, "ROOT", link)
+    monkeypatch.setattr(train, "WORKTREES", link / ".worktrees")
+    world.pr(7, "a", "a.txt", "A\n")
+    assert train.worktree_for("feat/a") == "a"
+    assert train.worktree_for("feat/missing") is None
+
+
 # --- batches -------------------------------------------------------------------
 
 
@@ -199,8 +213,70 @@ def batch(world: World, numbers: list[int]) -> tuple[Receipt, GitHubBatch]:
     try:
         land_batch([world.member(n) for n in numbers], [], ops, receipt)
     finally:
-        ops.close()
+        ops.close(receipt)
     return receipt, ops
+
+
+def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--batch --dry-run` end to end: #3 conflicts with main, so it lands
+    singly and says why; #1 and #2 are the batch; nothing is pushed."""
+    state = world.base / "state"
+    monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+    monkeypatch.setattr(train, "RECEIPTS", state / "receipts")
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.pr(3, "c", "f.txt", "three\n", draft=False)
+    world.gh.push_to("main", "f.txt", "main's\n", "main changes f.txt")
+    base = world.main()
+    train.run_batch([3, 1, 2], dry_run=True)
+    (path,) = (state / "receipts").iterdir()
+    data = json.loads(path.read_text())
+    assert [(row["pr"], row["batch"], row["why"]) for row in data["comparison"]["prs"]] == [
+        (3, "land-singly", "conflicts with main"),
+        (1, "batch", None),
+        (2, "batch", None),
+    ]
+    assert (data["batch"], data["single"], data["outcome"]) == ([1, 2], [3], "dry-run")
+    assert world.main() == base
+
+
+def test_a_batch_that_stops_says_so_in_its_receipt(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = world.base / "state"
+    monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+    monkeypatch.setattr(train, "RECEIPTS", state / "receipts")
+    world.gate(monkeypatch, ("false",))
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    with pytest.raises(Stop) as stopped:
+        train.run_batch([1, 2], dry_run=True)
+    (path,) = (state / "receipts").iterdir()
+    data = json.loads(path.read_text())
+    assert (data["outcome"], data["stop"]) == ("stopped", str(stopped.value))
+
+
+def test_a_batch_interrupted_after_its_run_still_records_the_runs_cost(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupt isn't a Stop, so nothing ends the run on the way out but
+    `close`, which cancels it and still puts its runner time on the attempt."""
+    state = world.base / "state"
+    monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+    monkeypatch.setattr(train, "RECEIPTS", state / "receipts")
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+
+    def interrupt(gh: FakeGitHub, number: int) -> None:
+        raise KeyboardInterrupt
+
+    world.gh.on_dispatch = lambda gh, run: setattr(gh, "on_read", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        train.run_batch([1, 2], dry_run=False)
+    (path,) = (state / "receipts").iterdir()
+    attempt = json.loads(path.read_text())["attempts"][0]
+    assert (attempt["run_id"], attempt["runner_seconds_complete"]) == (100, True)
+    assert attempt["runner_seconds"] is not None
 
 
 def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(world: World) -> None:
@@ -212,6 +288,7 @@ def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(
     data = json.loads(receipt.path.read_text())
     combined = data["attempts"][0]
     assert data["outcome"] == "landed"
+    assert combined["runner_seconds_complete"] is True
     assert git(world.origin, "rev-parse", "main^{tree}") == combined["combined_tree"]
     assert [step["head"] for step in combined["steps"]] == [world.gh.head(world.gh.prs[n]) for n in (1, 2)]
     assert data["gated"] == [
