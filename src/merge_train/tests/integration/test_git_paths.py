@@ -242,6 +242,20 @@ def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(
     assert world.main() == base
 
 
+def test_a_batch_that_stops_says_so_in_its_receipt(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = world.base / "state"
+    monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+    monkeypatch.setattr(train, "RECEIPTS", state / "receipts")
+    world.gate(monkeypatch, ("false",))
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    with pytest.raises(Stop) as stopped:
+        train.run_batch([1, 2], dry_run=True)
+    (path,) = (state / "receipts").iterdir()
+    data = json.loads(path.read_text())
+    assert (data["outcome"], data["stop"]) == ("stopped", str(stopped.value))
+
+
 def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(world: World) -> None:
     world.pr(1, "a", "a.txt", "A\n", draft=False)
     world.pr(2, "b", "b.txt", "B\n", draft=False)

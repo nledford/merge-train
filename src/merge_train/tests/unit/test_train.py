@@ -1131,6 +1131,12 @@ def test_a_prs_own_ci_cost_sums_its_pull_request_runs_on_its_head(monkeypatch: p
             id="one-run-unreadable-keeps-the-rest",
         ),
         pytest.param(
+            [{"databaseId": 6, "status": "completed"}, {"databaseId": 5, "status": "completed"}],
+            {5: {"total_count": 1, "jobs": [_timed("Tests", "00:00", "01:00")]}, 6: None},
+            train.RunCost(60.0, False),
+            id="an-unreadable-first-run-keeps-the-rest",
+        ),
+        pytest.param(
             [{"databaseId": 5, "status": "in_progress"}],
             {5: {"total_count": 1, "jobs": [_timed("Tests", "00:00", "01:00")]}},
             train.RunCost(60.0, False),
