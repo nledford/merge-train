@@ -611,6 +611,7 @@ class FakeOps:
         self.single: list[int] = []
         self.planned: dict[int, str] = {}
         self.contains_tip = False
+        self.combined_lanes: dict[str, str] = {}
 
     def main_head(self):
         return self.main
@@ -632,7 +633,7 @@ class FakeOps:
         return Built(base, tuple(steps))
 
     def local_checks(self, built, members):
-        pass
+        return self.combined_lanes
 
     def ci(self, built, members):
         self.runs += 1

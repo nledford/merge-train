@@ -772,6 +772,16 @@ def test_preflight_refuses_when_a_setting_batching_needs_changed(rules, problem:
     assert any(problem in line for line in preflight_problems(rules))
 
 
+def test_runner_seconds_counts_only_completed_runner_time() -> None:
+    jobs = [
+        {"started_at": "2026-12-17T10:00:00Z", "completed_at": "2026-12-17T10:01:30Z"},
+        {"started_at": "2026-12-17T10:02:00+00:00", "completed_at": "2026-12-17T10:03:00+00:00"},
+        {"started_at": "2026-12-17T10:04:00Z"},
+        {"started_at": "not-a-time", "completed_at": "2026-12-17T10:05:00Z"},
+    ]
+    assert train.runner_seconds(jobs) == 150.0
+
+
 def test_batch_arguments() -> None:
     assert parse_batch(["2401", "#2402"]) == [2401, 2402]
     assert parse_batch(["1"]) == [1]

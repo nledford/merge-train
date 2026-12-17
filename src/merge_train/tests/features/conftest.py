@@ -42,6 +42,7 @@ class Outcome:
     on_ci: object = None
     pushes_after: int | None = None
     ops: FakeOps | None = None
+    receipt: Receipt | None = None
 
 
 @pytest.fixture
@@ -380,6 +381,35 @@ def _single(outcome: Outcome, number: int) -> None:
 @then("the batch was built twice, the second time on the new main")
 def _rebuilt(outcome: Outcome) -> None:
     assert [base for base, _ in landed(outcome).builds] == ["m1", "m2"]
+@given(parsers.re(r"a dry-run batch of PRs (?P<text>.+)"))
+def _dry_run_batch(outcome: Outcome, text: str) -> None:
+    outcome.batch = numbers(text)
+
+
+@when("the dry-run batch runs")
+def _dry_run_lands(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "say", lambda _: None)
+    ops = FakeOps([], dry_run=True)
+    ops.combined_lanes = {"docs-only": "false", "ui": "true"}
+    outcome.ops = ops
+    outcome.receipt = Receipt(tmp_path / "receipt.json", {})
+    train.land_batch(members(*outcome.batch), [], ops, outcome.receipt)
+
+
+@then("the dry-run receipt compares batch decisions with serial decisions")
+def _compared(outcome: Outcome) -> None:
+    assert outcome.receipt is not None
+    assert outcome.receipt.data["comparison"] == {
+        "baseline": "serial",
+        "serial": [{"pr": 1, "action": "single"}, {"pr": 2, "action": "single"}],
+        "batch": [{"pr": 1, "action": "batch"}, {"pr": 2, "action": "batch"}],
+    }
+
+
+@then("the dry-run receipt records the combined CI lanes")
+def _lanes_recorded(outcome: Outcome) -> None:
+    assert outcome.receipt is not None
+    assert outcome.receipt.data["attempts"][0]["lanes"] == {"docs-only": "false", "ui": "true"}
 
 
 @then(parsers.parse("PR #{number:d} is left for the next batch"))
