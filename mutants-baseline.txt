@@ -152,7 +152,6 @@ merge_train.train.x_clean_up__mutmut_53 survived: clean_up's subprocess keyword 
 merge_train.train.x_clean_up__mutmut_63 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_clean_up__mutmut_64 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_clean_up__mutmut_65 survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
-merge_train.train.x_failing_jobs__mutmut_1 no tests: no test reads the failing jobs of a run yet; #36
 merge_train.train.x_git__mutmut_1 survived: a git() keyword argument no test tells apart yet; #37
 merge_train.train.x_land__mutmut_1 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_6 survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38

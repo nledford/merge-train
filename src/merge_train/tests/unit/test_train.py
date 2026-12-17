@@ -1244,12 +1244,27 @@ def test_a_build_conflict_falls_back_to_single_prs_in_order(receipt: Receipt) ->
 def test_a_red_batch_retests_the_suspect_alone_and_lands_it_when_green(receipt: Receipt) -> None:
     lanes_ = {1: {"docs-only": "true"}, 2: {"docs-only": "false"}}
     ops = FakeOps([R, G], lanes_=lanes_)
+
+    def finish(result, wait_optional):
+        ops.finished.append((result.run_id, wait_optional))
+        return {
+            "run_id": result.run_id,
+            "failed": [],
+            "unfinished": [],
+            "runner_seconds": 45.0,
+        }
+
+    ops.finish = finish
     with pytest.raises(Stop, match="#1 fails, alone or with #2"):
         land_batch(_members(1, 2), [], ops, receipt)
     assert ops.builds == [("m1", (1, 2)), ("m1", (2,))]
     assert ops.merged == [2]
     assert receipt.data["bisect"]["retested"] == 2
     assert receipt.data["outcome"] == "red"
+    assert ops.finished == [(1, False), (2, True)]
+    assert receipt.data["optional"]["runner_seconds"] == 45.0
+    assert receipt.data["attempts"][1]["runner_seconds"] == 45.0
+    assert receipt.data["attempts"][1]["runner_seconds_per_pr"] == 45.0
     assert receipt.data["gated"][0]["commit"] == "sq2"
 
 
