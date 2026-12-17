@@ -44,6 +44,7 @@ class Outcome:
     ops: FakeOps | None = None
     receipt: Receipt | None = None
     local_failure: bool = False
+    main_conflicts: set[int] = field(default_factory=set)
 
 
 @pytest.fixture
@@ -394,28 +395,61 @@ def _dry_run_batch(outcome: Outcome, text: str) -> None:
     outcome.batch = numbers(text)
 
 
+@given(parsers.re(r"a dry-run of PRs (?P<text>.+), where #(?P<number>\d+) conflicts with main"))
+def _dry_run_with_conflict(outcome: Outcome, text: str, number: str) -> None:
+    outcome.batch = numbers(text)
+    outcome.main_conflicts = {int(number)}
+
+
+def comparison_rows(outcome: Outcome) -> dict[int, dict]:
+    assert outcome.receipt is not None
+    return {row["pr"]: row for row in outcome.receipt.data["comparison"]["prs"]}
+
+
 @when("the dry-run batch runs")
 def _dry_run_lands(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan as `run_batch` makes it: the order asked for, the PRs that
+    conflict with main landing singly, and why."""
     monkeypatch.setattr(train, "say", lambda _: None)
     ops = FakeOps([], dry_run=True)
     ops.tree_lanes_by_base = {"m1": {"docs-only": "false", "ui": "true"}}
+    ops.pr_costs = {n: train.RunCost(60.0 * n, True) for n in outcome.batch}
     ops.fail_local = outcome.local_failure
     outcome.ops = ops
     outcome.receipt = Receipt(tmp_path / "receipt.json", {})
+    order = outcome.batch
+    batch, single = train.plan_batch(order, outcome.main_conflicts, set())
+    why = train.plan_reasons(order, batch, outcome.main_conflicts, set())
     try:
-        train.land_batch(members(*outcome.batch), [], ops, outcome.receipt)
+        train.land_batch(members(*batch), members(*single), ops, outcome.receipt, order=order, why=why)
     except Stop as stop:
         outcome.stop = stop
 
 
-@then("the dry-run receipt compares batch decisions with serial decisions")
-def _compared(outcome: Outcome) -> None:
-    assert outcome.receipt is not None
-    assert outcome.receipt.data["comparison"] == {
-        "baseline": "serial",
-        "serial": [{"pr": 1, "action": "single"}, {"pr": 2, "action": "single"}],
-        "batch": [{"pr": 1, "action": "batch"}, {"pr": 2, "action": "batch"}],
-    }
+@then(parsers.re(r"the comparison lists PRs (?P<text>.+) in the order asked for"))
+def _compared_in_order(outcome: Outcome, text: str) -> None:
+    assert list(comparison_rows(outcome)) == numbers(text)
+
+
+@then("the serial train would land each one singly, at its own CI's runner time")
+def _serial_baseline(outcome: Outcome) -> None:
+    rows = comparison_rows(outcome).values()
+    assert {row["serial"] for row in rows} == {"land-singly"}
+    assert [(row["serial_runner_seconds"], row["serial_runner_seconds_complete"]) for row in rows] == [
+        (60.0 * n, True) for n in outcome.batch
+    ]
+
+
+@then(parsers.re(r"(?P<text>.+) are planned as a batch"))
+def _planned_batch(outcome: Outcome, text: str) -> None:
+    rows = comparison_rows(outcome)
+    assert [(rows[n]["batch"], rows[n]["why"]) for n in numbers(text)] == [("batch", "")] * len(numbers(text))
+
+
+@then(parsers.re(r"#(?P<number>\d+) is planned to land singly because it conflicts with main"))
+def _planned_single(outcome: Outcome, number: str) -> None:
+    row = comparison_rows(outcome)[int(number)]
+    assert (row["batch"], row["why"]) == ("land-singly", "conflicts with main")
 
 
 @then("the dry-run receipt records the combined CI lanes")

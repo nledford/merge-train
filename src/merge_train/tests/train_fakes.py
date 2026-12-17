@@ -614,6 +614,7 @@ class FakeOps:
         self.tree_lanes_by_base: dict[str, dict[str, str]] = {}
         self.costs: dict[int, train.RunCost] = {}  # run id → what finish reads of its jobs
         self.optional_summary: dict | None = None  # finish's optional summary, when waited for
+        self.pr_costs: dict[int, train.RunCost] = {}  # PR → what its own CI runs used
         self.fail_local = False
 
     def main_head(self):
@@ -691,6 +692,9 @@ class FakeOps:
 
     def land_single(self, member):
         self.single.append(member.number)
+
+    def pr_cost(self, member):
+        return self.pr_costs.get(member.number, train.RunCost(None, False))
 
 
 def members(*numbers: int) -> list[Member]:

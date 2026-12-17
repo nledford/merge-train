@@ -1010,7 +1010,7 @@ def test_dropping_a_run_counts_its_jobs_once_it_has_ended(monkeypatch: pytest.Mo
     ops.live["train/x"] = 7
     assert ops.drop("train/x") == train.RunCost(450.0, True)
     assert ("gh", "run", "cancel", "7") in calls
-    assert calls[-1] == ("api", f"repos/{'/'.join(train.REPO)}/actions/runs/7/jobs?per_page=100")
+    assert calls[-1] == ("api", f"repos/{'/'.join(train.REPO)}/actions/runs/7/jobs?per_page=100&filter=all")
 
 
 @pytest.mark.parametrize(
@@ -1047,6 +1047,59 @@ def test_a_dropped_runs_cost_is_unknown_or_partial_when_github_cant_say(
     ops = train.GitHubBatch(dry_run=False)
     ops.live["train/x"] = 7
     assert ops.drop("train/x") == expected
+
+
+def _pr_runs(monkeypatch: pytest.MonkeyPatch, runs: object, jobs: dict[int, object]) -> list[tuple]:
+    calls: list[tuple] = []
+
+    def gh_json(*args: str) -> object:
+        calls.append(args)
+        if args[:2] == ("run", "list"):
+            return runs
+        return jobs[int(args[1].split("/runs/")[1].split("/")[0])]
+
+    monkeypatch.setattr(train, "gh_json", gh_json)
+    return calls
+
+
+def test_a_prs_own_ci_cost_sums_its_pull_request_runs_on_its_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = [{"databaseId": 5, "status": "completed"}, {"databaseId": 6, "status": "completed"}]
+    tests, lint = [_timed("Tests", "00:00", "01:00")], [_timed("Lint", "00:00", "00:30")]
+    calls = _pr_runs(monkeypatch, runs, {5: {"total_count": 1, "jobs": tests}, 6: {"total_count": 1, "jobs": lint}})
+    member = Member(4, "t", "h" * 40, "feat/x")
+    assert train.GitHubBatch(dry_run=False).pr_cost(member) == train.RunCost(90.0, True)
+    assert calls[0] == (
+        "run", "list", "--commit", "h" * 40, "--event", "pull_request", "--limit", "20", "--json", "databaseId,status",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("runs", "jobs", "expected"),
+    [
+        pytest.param(None, {}, train.RunCost(None, False), id="runs-unreadable"),
+        pytest.param([], {}, train.RunCost(None, False), id="no-runs"),
+        pytest.param(
+            [{"databaseId": 5, "status": "completed"}], {5: None}, train.RunCost(None, False), id="jobs-unreadable"
+        ),
+        pytest.param(
+            [{"databaseId": 5, "status": "in_progress"}],
+            {5: {"total_count": 1, "jobs": [_timed("Tests", "00:00", "01:00")]}},
+            train.RunCost(60.0, False),
+            id="run-still-going",
+        ),
+        pytest.param(
+            [{"databaseId": n, "status": "completed"} for n in range(20)],
+            {n: {"total_count": 1, "jobs": [_timed("Tests", "00:00", "00:01")]} for n in range(20)},
+            train.RunCost(20.0, False),
+            id="more-runs-than-listed",
+        ),
+    ],
+)
+def test_a_prs_own_ci_cost_is_unknown_or_partial_when_github_cant_say(
+    monkeypatch: pytest.MonkeyPatch, runs: object, jobs: dict[int, object], expected: train.RunCost
+) -> None:
+    _pr_runs(monkeypatch, runs, jobs)
+    assert train.GitHubBatch(dry_run=False).pr_cost(Member(4, "t", "h" * 40, "feat/x")) == expected
 
 
 def test_a_branch_with_no_run_has_no_cost(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1091,6 +1144,16 @@ def test_plan_keeps_the_order_and_sends_conflicting_prs_to_land_singly() -> None
     assert plan_batch([1, 2, 3], set(), {frozenset((1, 2))}) == ([1, 3], [2])
     assert plan_batch([1, 2, 3], {1}, set()) == ([2, 3], [1])
     assert plan_batch([1, 2], set(), {frozenset((1, 2))}) == ([], [1, 2])
+
+
+def test_the_plan_says_why_each_pr_outside_the_batch_lands_singly() -> None:
+    assert train.plan_reasons([1, 2, 3], [2, 3], {1}, set()) == {1: "conflicts with main"}
+    assert train.plan_reasons([1, 2, 3], [1, 3], set(), {frozenset((1, 2))}) == {2: "conflicts with #1"}
+    pairs = {frozenset((1, 3)), frozenset((2, 3)), frozenset((3, 4))}
+    assert plan_batch([1, 2, 3, 4], set(), pairs) == ([1, 2, 4], [3])
+    assert train.plan_reasons([1, 2, 3, 4], [1, 2, 4], set(), pairs) == {3: "conflicts with #1, #2, #4"}
+    lonely = "no batch of two or more"
+    assert train.plan_reasons([1, 2], [], set(), {frozenset((1, 2))}) == {1: lonely, 2: lonely}
 
 
 def test_a_build_conflict_keeps_a_batch_only_of_two_or_more() -> None:
@@ -1281,15 +1344,32 @@ def test_a_pr_parked_before_its_merge_stops_and_leaves_it_for_the_next_batch(rec
 def test_a_build_conflict_falls_back_to_single_prs_in_order(receipt: Receipt) -> None:
     ops = FakeOps([], conflict_at=1)
     single = _members(3)
-    land_batch(_members(1, 2), single, ops, receipt)
+    land_batch(_members(1, 2), single, ops, receipt, why={3: "conflicts with main"})
     assert ops.runs == 0
     assert ops.single == [1, 2, 3]
-    assert receipt.data["comparison"]["batch"] == [
-        {"pr": 1, "action": "single"},
-        {"pr": 2, "action": "single"},
-        {"pr": 3, "action": "single"},
+    fell_back = "the batch didn't build: member 1 conflicts: f.txt"
+    assert [(row["pr"], row["batch"], row["why"]) for row in receipt.data["comparison"]["prs"]] == [
+        (1, "land-singly", fell_back),
+        (2, "land-singly", fell_back),
+        (3, "land-singly", "conflicts with main"),
     ]
     assert receipt.data["outcome"] == "single"
+
+
+def test_a_dry_run_records_a_single_prs_direct_merge_plan(receipt: Receipt) -> None:
+    ops = FakeOps([], dry_run=True)
+    ops.contains_tip = True
+    land_batch([], _members(3), ops, receipt)
+    assert [(row["pr"], row["batch"]) for row in receipt.data["comparison"]["prs"]] == [(3, "merge-directly")]
+    assert ops.merged == []
+
+
+def test_a_single_pr_the_train_never_reached_stays_pending(receipt: Receipt) -> None:
+    ops = FakeOps([R, R])
+    with pytest.raises(Stop):
+        land_batch(_members(1, 2), _members(3), ops, receipt, order=[3, 1, 2])
+    rows = receipt.data["comparison"]["prs"]
+    assert [(row["pr"], row["batch"]) for row in rows] == [(3, "pending"), (1, "batch"), (2, "batch")]
 
 
 def test_a_red_batch_retests_the_suspect_alone_and_lands_it_when_green(receipt: Receipt) -> None:
