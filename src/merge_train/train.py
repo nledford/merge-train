@@ -19,7 +19,7 @@ it is the fix for main's red; the PRs after it wait on main as usual.
 Every progress line starts "train: " (the agent's notify filter); a line
 starting "train: STOP" means it stopped and the rest of the list didn't run.
 Exit 0 when every PR merged, 1 on a stop, 2 on bad arguments, 3 when another
-train holds the train lock.
+train holds the train lock or an open PR has auto-merge on.
 
 One train at a time (2026-12-18: a second train rebased and merged #2454
 while the first had #2449's merge armed): every train, a batch and a dry run
@@ -28,6 +28,12 @@ second train refuses before it touches any PR, branch or checkout, naming
 the holder's command, pid and start time on stderr (not in the train log,
 which is the running train's). The lock is an flock, so a train killed
 without cleanup leaves it free.
+
+A merge a train armed outlives the train, so a train that leaves its wait
+without a merge (a stop, an error, Ctrl-C, SIGTERM) turns off the auto-merge
+it armed, and says so loudly if GitHub refuses; and a train, once it holds
+the lock, refuses with exit 3 while any open PR has auto-merge on (a train
+killed with SIGKILL, or a person, armed it), naming each one.
 
 Guards, each from an incident on 2026-12-06:
 - The PR number comes from the branch, never typed (#2073 passed as 2070).
@@ -92,6 +98,7 @@ import os
 import re
 import selectors
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -158,10 +165,10 @@ class NoAnswer(Stop):
 
 
 class Busy(Exception):
-    """This train may not start: another holds `TRAIN_LOCK`. Not a `Stop`: it
-    touched no PR, branch or checkout, it exits with its own code, and it
-    says so on stderr alone (`refuse`), since the train log is the running
-    train's."""
+    """This train may not start: another holds `TRAIN_LOCK`, or an open PR's
+    merge is armed (`armed_refusal`). Not a `Stop`: it touched no PR, branch
+    or checkout, it exits with its own code, and it says so on stderr alone
+    (`refuse`), since the train log is the running train's."""
 
 
 def say(text: str) -> None:
@@ -390,7 +397,18 @@ def heavy_lock(who: str, tell=None):
 
 
 def armed_refusal(prs: list[dict]) -> str | None:
-    raise NotImplementedError
+    """Why no train may start beside these open PRs: one has auto-merge on.
+    A merge a train armed outlives it (a train killed with SIGKILL can't turn
+    it off), and GitHub would make it beside this train's merges, on a base
+    neither tested. None when no PR is armed."""
+    armed = [f"#{pr.get('number')} ({pr.get('title')})" for pr in prs if pr.get("autoMergeRequest")]
+    if not armed:
+        return None
+    return (
+        f"auto-merge is on for {', '.join(armed)}: GitHub would merge it beside this train's merges, "
+        "on a base neither tested; let it merge or turn it off (`gh pr merge <number> --disable-auto`), "
+        f"then start the train; {UNTOUCHED}"
+    )
 
 
 # What a refused train did: it may have made the state dir and the lock file.
@@ -413,7 +431,34 @@ def train_lock(argv: list[str]):
     wrote. The lock is an flock, which goes with the process that holds it:
     a train killed without cleanup (SIGKILL, a crash) never leaves it held,
     and the next holder overwrites the dead one's line. The child processes
-    a train starts don't inherit it (Python opens files non-inheritable)."""
+    a train starts don't inherit it (Python opens files non-inheritable).
+
+    Holding it, the train raises `Busy` too while an open PR has auto-merge
+    on (`armed_refusal`). While it is held, SIGTERM raises SystemExit, so a
+    train stopped that way still turns off the auto-merge it armed."""
+    before = signal.signal(signal.SIGTERM, terminated)
+    try:
+        with locked(argv):
+            refusal = armed_refusal(read_retrying("the open PRs", open_prs))
+            if refusal:
+                raise Busy(refusal)
+            try:
+                yield
+            finally:
+                disarm_left()
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def terminated(signum: int, frame: object) -> None:
+    """SIGTERM as an exception, as SIGINT's KeyboardInterrupt is, so the
+    train's cleanup runs on the way out."""
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def locked(argv: list[str]):
+    """`TRAIN_LOCK`, taken with the holder's line written, or `Busy`."""
     TRAIN_LOCK.parent.mkdir(parents=True, exist_ok=True)
     with TRAIN_LOCK.open("a+") as f:
         try:
@@ -949,7 +994,7 @@ def required_checks(repo: dict) -> set[str]:
 # --- the train ----------------------------------------------------------------
 
 
-OPEN_PRS_FIELDS = "number,title,body,isDraft,baseRefName,headRefName,labels"
+OPEN_PRS_FIELDS = "number,title,body,isDraft,baseRefName,headRefName,labels,autoMergeRequest"
 
 
 def open_prs() -> list[dict] | None:
@@ -1384,6 +1429,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     if by_hand:
         say(f"#{pr} ready at {tested[:9]}; GitHub counts it in a stack, so it merges by hand once its checks pass")
     else:
+        _armed.add(pr)
         say(f"#{pr} ready, auto-merge on at {tested[:9]}")
     asked = False
 
@@ -1416,10 +1462,8 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                 if verdict is Wait.CHECK_FAILED:
                     raise Stop(f"#{pr}: failed checks: {', '.join(failed_checks(view))}")
                 if verdict is Wait.REVIEW_FINDINGS:
-                    run("gh", "pr", "merge", str(pr), "--disable-auto", check=False)
                     raise Stop(
-                        f"#{pr}: review findings from {', '.join(review_findings(view, tested))} "
-                        "on the tested head; auto-merge turned off"
+                        f"#{pr}: review findings from {', '.join(review_findings(view, tested))} on the tested head"
                     )
                 if verdict is not Wait.KEEP_WAITING:
                     raise Stop(f"#{pr}: {verdict.value}")
@@ -1429,6 +1473,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
             events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
 
     merged = (pr_state(pr) or {}).get("mergeCommit") or {}
+    _armed.discard(pr)  # merged: nothing left armed to turn off
     run("git", "fetch", "-q", "origin", cwd=wt)
     same = (
         subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
@@ -1437,6 +1482,32 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
         raise Stop(f"#{pr} merged, but main's tree differs from the tested one; check before the next")
     say(f"#{pr} merged; main holds the tested tree")
     clean_up(wt, branch, pr)
+
+
+def disarm_left() -> None:
+    """Turns off every auto-merge the train armed and hasn't seen merge: its
+    way out of a merge wait other than a merge (a stop, an error, Ctrl-C,
+    SIGTERM)."""
+    armed = sorted(_armed)
+    _armed.clear()
+    for pr in armed:
+        disarm(pr)
+
+
+def disarm(pr: int) -> None:
+    """Turns off the auto-merge the train armed on `pr` and is leaving
+    without a merge. A turn-off GitHub refuses is said loudly; the stop that
+    brought the train here still stands, and the next train refuses to start
+    while the merge is armed."""
+    try:
+        run("gh", "pr", "merge", str(pr), "--disable-auto")
+    except Stop as failed:
+        say(
+            f"WARNING: #{pr}'s auto-merge is still on: {failed}; turn it off with "
+            f"`gh pr merge {pr} --disable-auto`, or the next train refuses to start"
+        )
+        return
+    say(f"#{pr}: auto-merge turned off")
 
 
 def clean_up(wt: Path, branch: str, pr: int) -> None:

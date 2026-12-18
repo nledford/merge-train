@@ -160,15 +160,14 @@ merge_train.train.x_land__mutmut_178 [4d081005303b] survived: land's dropped-run
 merge_train.train.x_land__mutmut_259 [eda09b4f8b50] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_260 [ba6878739edc] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_262 [ea806ec73831] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_314 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_316 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_318 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_319 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_320 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_321 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_322 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_323 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_391 [c96e62e50a7e] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_315 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_317 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_319 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_320 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_321 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_322 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_323 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_324 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land_one__mutmut_98 [a4115447a56c] survived: the after-merge receipt's fields aren't all asserted; #40
 merge_train.train.x_main__mutmut_1 [c729a2a087f1] no tests: the train's command line isn't tested in-process yet; #41
 merge_train.train.x_main__mutmut_2 [76a0d4259e92] no tests: the train's command line isn't tested in-process yet; #41
