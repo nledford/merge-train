@@ -354,20 +354,26 @@ def test_a_train_that_raises_releases_the_train_lock(
 
 
 def test_a_train_refuses_a_holder_that_hasnt_named_itself_yet(
-    train_lock: Path, monkeypatch: pytest.MonkeyPatch
+    train_lock: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The lock is the holder's flock, not its line: a holder that has taken
-    it and not yet written who it is still holds it."""
+    it and not yet written who it is still holds it. The refusal goes to
+    stderr alone: the train log is the running train's."""
     did: list[bool] = []
-    gh = train_work(monkeypatch, lambda: did.append(True))
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: did.append(True))
     train_lock.parent.mkdir(parents=True)
     with train_lock.open("a+") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert train.main(["q-a"]) == 3
     assert did == []
-    assert gh.said == [
-        "STOP: another train holds state/train.lock (it hasn't said who it is yet); this one did nothing"
-    ]
+    assert capsys.readouterr() == (
+        "",
+        (
+            "train: STOP: another train holds state/train.lock (it hasn't said who it is yet); "
+            "this one touched no PR, branch or checkout\n"
+        ),
+    )
+    assert not train.TRAIN_LOG.exists()
 
 
 @pytest.mark.parametrize(
@@ -421,7 +427,11 @@ sys.exit(train.main(["q-a"]))
 
 @pytest.mark.parametrize("signal_", [signal.SIGKILL, signal.SIGTERM])
 def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
-    signal_: signal.Signals, train_lock: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    signal_: signal.Signals,
+    train_lock: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The lock goes with the holder's process, so a train killed with no
     chance to clean up (SIGKILL, or SIGTERM's default) never blocks the next
@@ -442,7 +452,7 @@ def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
         holder.wait(10)
         landed: list[str] = []
         third: list[int] = []
-        gh = FakeGitHub(monkeypatch)
+        FakeGitHub(monkeypatch)
 
         def land(name: str, ask: bool, fixes_main: bool = False) -> None:
             landed.append(name)
@@ -452,7 +462,8 @@ def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
         monkeypatch.setattr(train, "land", land)
         assert train.main(["q-b"]) == 0
         assert (landed, third) == (["q-b"], [3])
-        (refusal,) = [line for line in gh.said if line.startswith("STOP: ")]
+        (refusal,) = capsys.readouterr().err.splitlines()
+        assert refusal.startswith("train: STOP: another train holds state/train.lock: "), refusal
         assert f"merge-train run q-b (pid {os.getpid()}, since " in refusal
         assert f"pid {holder.pid}" not in refusal
     finally:

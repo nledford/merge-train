@@ -488,6 +488,7 @@ class Trains:
     second_work: list[str] = field(default_factory=list)
     second_exit: int | None = None
     second_said: list[str] = field(default_factory=list)
+    second_err: str = ""
     second_gh: list[tuple[str, ...]] = field(default_factory=list)
     started: datetime | None = None
     in_second: bool = False
@@ -507,7 +508,9 @@ def _a_train_runs(trains: Trains, argv: str) -> None:
 
 
 @when(parsers.parse('a second train starts "{second}" while the first lands its last PR'))
-def _second_train(trains: Trains, gh: FakeGitHub, second: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def _second_train(
+    trains: Trains, gh: FakeGitHub, second: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """The first train's last piece of work starts the second train, so the
     second starts while the first is mid-train: a single train's work is
     each PR's landing; a batch's is its preflight, after which the test ends
@@ -522,11 +525,13 @@ def _second_train(trains: Trains, gh: FakeGitHub, second: str, monkeypatch: pyte
             return
         trains.in_second = True
         said, calls = len(gh.said), len(gh.calls)
+        capsys.readouterr()
         try:
             trains.second_exit = train.main(second.split())
         finally:
             trains.in_second = False
         trains.second_said, trains.second_gh = gh.said[said:], gh.calls[calls:]
+        trains.second_err = capsys.readouterr().err
 
     def land(name: str, ask: bool, fixes_main: bool = False) -> None:
         work(f"land {name}", name == trains.first[-1])
@@ -543,19 +548,21 @@ def _second_train(trains: Trains, gh: FakeGitHub, second: str, monkeypatch: pyte
 
 @then("the second train refuses, naming the first train's process, command and start time")
 def _second_refuses(trains: Trains) -> None:
-    assert trains.second_exit == 3, trains.second_said
-    (said,) = trains.second_said
-    assert said.startswith("STOP: "), said
+    assert trains.second_exit == 3, trains.second_err
+    (said,) = trains.second_err.splitlines()
+    assert said.startswith("train: STOP: another train holds state/train.lock: "), said
     assert f"merge-train run {' '.join(trains.first)} (pid {os.getpid()}, since " in said, said
+    assert said.endswith("; this one touched no PR, branch or checkout"), said
     since = re.search(r"since (\S+)\)", said)
     assert since is not None and trains.started is not None
     assert trains.started <= datetime.fromisoformat(since[1]) <= datetime.now().astimezone(), said
 
 
-@then("the second train did nothing")
+@then("the second train touched nothing and wrote nothing to the train's log")
 def _second_did_nothing(trains: Trains) -> None:
     assert trains.second_work == []
     assert trains.second_gh == []
+    assert trains.second_said == []
 
 
 @then(parsers.parse('the first train goes on, through "{work}"'))
