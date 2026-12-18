@@ -20,3 +20,19 @@ Feature: One train at a time
       | q-a                   | --batch 3 4           | land q-a           |
       | --batch 1 2           | --batch --dry-run 3 4 | batch              |
       | --batch --dry-run 1 2 | q-b                   | batch              |
+
+  Scenario Outline: A train refuses while a PR's merge is armed
+    A merge a train armed outlives it: a train killed with SIGKILL can't turn
+    it off, and it would merge beside the next train's, on a base neither
+    tested. So a train starts only when no open PR has auto-merge on.
+
+    Given PR #5 "feat: an armed change" has auto-merge on
+    When a train runs "<train>" alone
+    Then the train refuses, naming PR #5 "feat: an armed change"
+    And the train read the open PRs and touched nothing
+
+    Examples:
+      | train                 |
+      | q-a                   |
+      | --batch 1 2           |
+      | --batch --dry-run 1 2 |

@@ -177,6 +177,7 @@ class FakeGitHub:
         self.on_dispatch: Callable[[FakeGitHub, dict], None] = lambda gh, run: None
         self.on_read: Callable[[FakeGitHub, int], None] = lambda gh, number: None
         self.tamper: set[int] = set()  # PRs whose merge GitHub lands with an extra change
+        self.disarm_fails: set[int] = set()  # PRs whose `gh pr merge --disable-auto` GitHub refuses
         # PRs whose REST merge gives no answer: (reads of the PR until it
         # settles, then "MERGED" or "CLOSED"; None: it never settles)
         self.unanswered: dict[int, tuple[int, str | None]] = {}
@@ -203,6 +204,7 @@ class FakeGitHub:
         monkeypatch.setattr(train, "say", self.said.append)
         monkeypatch.setattr(train, "_required", None)
         monkeypatch.setattr(train, "_reruns", {})
+        monkeypatch.setattr(train, "_armed", set())
         monkeypatch.setattr(train, "_said", set())
         monkeypatch.setattr(train, "watched_at", float("-inf"))
         if state is None:
@@ -243,6 +245,9 @@ class FakeGitHub:
             "baseRefName": pr.base,
             "headRefName": pr.branch,
             "labels": self.labels(pr),
+            "autoMergeRequest": {"enabledAt": "2026-12-18T09:00:00Z", "mergeMethod": "SQUASH"}
+            if pr.auto_merge
+            else None,
         }
 
     def pr_state(self, pr: FakePR) -> dict:
@@ -569,6 +574,8 @@ class FakeGitHub:
                 self.prs[int(number)].auto_merge = True
                 return ""
             case ("pr", "merge", number, "--disable-auto"):
+                if int(number) in self.disarm_fails:
+                    return subprocess.CompletedProcess(("gh",), 1, "", "GraphQL: Something went wrong")
                 self.prs[int(number)].auto_merge = False
                 return ""
             case ("pr", "edit", number, *rest) if "--remove-label" in rest:

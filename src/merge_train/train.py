@@ -389,6 +389,10 @@ def heavy_lock(who: str, tell=None):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def armed_refusal(prs: list[dict]) -> str | None:
+    raise NotImplementedError
+
+
 # What a refused train did: it may have made the state dir and the lock file.
 UNTOUCHED = "this one touched no PR, branch or checkout"
 
@@ -1112,6 +1116,10 @@ class Reruns:
 
 _reruns: dict[int, Reruns] = {}  # run id → the train's reruns of it
 _said: set[tuple[str, str]] = set()  # (commit, line) already said
+# PRs whose auto-merge this train turned on and hasn't seen merge: `train_lock`
+# turns each off on the train's way out (`disarm_left`), since an armed merge
+# outlives the train.
+_armed: set[int] = set()
 
 
 def say_once(sha: str, text: str) -> None:

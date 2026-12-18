@@ -409,6 +409,22 @@ def test_a_batch_train_runs_its_prs_in_the_order_given(
     assert calls == [(numbers, dry_run, argv)]
 
 
+def test_a_train_names_every_open_pr_whose_merge_is_armed() -> None:
+    prs = [
+        {"number": 5, "title": "feat: five", "autoMergeRequest": {"mergeMethod": "SQUASH"}},
+        {"number": 6, "title": "fix: six", "autoMergeRequest": None},
+        {"number": 7, "title": "docs: seven", "autoMergeRequest": {"mergeMethod": "SQUASH"}},
+    ]
+    refusal = train.armed_refusal(prs)
+    assert refusal is not None
+    assert refusal == (
+        "auto-merge is on for #5 (feat: five), #7 (docs: seven): GitHub would merge it beside this train's "
+        "merges, on a base neither tested; let it merge or turn it off (`gh pr merge <number> --disable-auto`), "
+        "then start the train; this one touched no PR, branch or checkout"
+    )
+    assert train.armed_refusal(prs[1:2]) is None
+
+
 # A train in a process of its own: it holds the train lock while landing, and
 # its landing starts a long-lived child process (as a gate or gh's event
 # listener would), prints the child's pid, and sleeps.
@@ -421,6 +437,7 @@ def land(name, ask, fixes_main=False):
     print(subprocess.Popen(("sleep", "60")).pid, flush=True)
     time.sleep(60)
 train.land = land
+train.open_prs = lambda: []
 sys.exit(train.main(["q-a"]))
 """
 
@@ -434,9 +451,9 @@ def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The lock goes with the holder's process, so a train killed with no
-    chance to clean up (SIGKILL, or SIGTERM's default) never blocks the next
-    one, even while a child it started lives on; the next train's holder line
-    replaces the dead one's."""
+    chance to clean up (SIGKILL) never blocks the next one, nor does one
+    ended by SIGTERM, even while a child it started lives on; the next
+    train's holder line replaces the dead one's."""
     env = {**os.environ, "PYTHONPATH": str(Path(train.__file__).resolve().parent.parent)}
     holder = subprocess.Popen(
         (sys.executable, "-c", HOLDER, str(train_lock), str(tmp_path / "train.log")),
