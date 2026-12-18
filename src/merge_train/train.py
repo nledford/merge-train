@@ -101,6 +101,12 @@ REPO = (CONFIG.owner, CONFIG.name)
 MAIN = CONFIG.base_branch
 ORIGIN_MAIN = f"origin/{MAIN}"
 MERGE_DEADLINE_S = 2 * 3600
+# A merge that gave no answer is unknown: GitHub usually settles a squash
+# merge within seconds, so reading the PR every 15 s for 5 min outlasts a
+# slow merge and a GitHub hiccup, while a longer silence is an incident a
+# person should look at before the train starts anything else.
+MERGE_ANSWER_S = 300
+MERGE_ANSWER_POLL_S = 15
 REVIEW_DEADLINE_S = 45 * 60
 REVIEW_POLL_S = 90
 # A rate-limited ask is repeated after the wait CodeRabbit names, this many times.
@@ -129,6 +135,10 @@ BUSY = CONFIG.busy
 
 class Stop(Exception):
     """The train stops here; the message says why."""
+
+
+class MergeUnknown(Stop):
+    """A merge whose outcome stayed unknown: neither merged nor refused."""
 
 
 class NoAnswer(Stop):
@@ -1985,6 +1995,26 @@ def unchecked(member: Member, commit: str, tree: str) -> dict:
     }
 
 
+def unanswered_merge(pr: int) -> str:
+    """The merge commit of a merge that gave no answer, once GitHub shows the
+    PR merged. Closed is a refusal; still open (or unreadable) after
+    MERGE_ANSWER_S is unknown, and stops the train."""
+    deadline = time.monotonic() + MERGE_ANSWER_S
+    while True:
+        view = pr_state(pr) or {}  # None: a failed read, still unknown
+        commit = (view.get("mergeCommit") or {}).get("oid")
+        if view.get("state") == "MERGED" and commit:
+            return commit
+        if view.get("state") == "CLOSED":
+            raise Stop(f"#{pr}: the merge gave no answer and the PR was closed, not merged")
+        if time.monotonic() >= deadline:
+            raise MergeUnknown(
+                f"#{pr}: the merge gave no answer and the PR isn't merged after {MERGE_ANSWER_S // 60} min; "
+                f"its outcome is unknown: check #{pr} and main before starting anything else"
+            )
+        time.sleep(MERGE_ANSWER_POLL_S)
+
+
 def merge_all(members: list[Member], built: Built, result: CIResult, ops, receipt: Receipt) -> None:
     """Merge each member in order, pinned to its tested head, re-reading it
     first; after each, main's new commit must sit on the one before and hold
@@ -2010,6 +2040,8 @@ def merge_all(members: list[Member], built: Built, result: CIResult, ops, receip
             raise stop(f"main moved to {tip[:9]} mid-batch, before #{member.number}")
         try:
             commit = ops.merge(member)
+        except MergeUnknown as unknown:
+            raise stop(str(unknown)) from None
         except Stop as refused:
             raise stop(f"#{member.number} merge refused: {refused}") from None
         try:
@@ -2508,12 +2540,7 @@ class GitHubBatch:
             )  # fmt: skip
             return json.loads(out)["sha"]
         except NoAnswer:
-            # GitHub may have merged anyway: read the PR to know.
-            view = read_retrying(f"#{member.number}", lambda: pr_state(member.number))
-            commit = (view.get("mergeCommit") or {}).get("oid")
-            if view.get("state") == "MERGED" and commit:
-                return commit
-            raise Stop(f"#{member.number}: the merge gave no answer and the PR isn't merged") from None
+            return unanswered_merge(member.number)
         except (json.JSONDecodeError, KeyError):
             raise Stop(f"#{member.number}: the merge's answer had no commit id") from None
 
