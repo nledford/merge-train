@@ -571,9 +571,9 @@ def _first_goes_on(trains: Trains, work: str) -> None:
     assert trains.first_exit != 3
 
 
-@given(parsers.parse('PR #{number:d} "{title}" has auto-merge on'))
-def _armed(gh: FakeGitHub, number: int, title: str) -> None:
-    gh.open_pr(number, f"feat/{number}", title=title, auto_merge=True)
+@given(parsers.parse('PR #{number:d} "{title}" into {base} has auto-merge on'))
+def _armed(gh: FakeGitHub, number: int, title: str, base: str) -> None:
+    gh.open_pr(number, f"feat/{number}", title=title, base=base, auto_merge=True)
 
 
 @when(parsers.parse('a train runs "{argv}" alone'))
@@ -589,6 +589,13 @@ def _a_train_alone(
     capsys.readouterr()
     trains.first_exit = train.main(argv.split())
     trains.second_err = capsys.readouterr().err
+
+
+@then(parsers.parse('the train goes on, through "{work}"'))
+def _goes_on(trains: Trains, work: str) -> None:
+    assert trains.first_work == work.split(", ")
+    assert trains.first_exit != 3, trains.second_err
+    assert trains.second_err == ""
 
 
 @then(parsers.parse('the train refuses, naming PR #{number:d} "{title}"'))

@@ -409,11 +409,15 @@ def test_a_batch_train_runs_its_prs_in_the_order_given(
     assert calls == [(numbers, dry_run, argv)]
 
 
-def test_a_train_names_every_open_pr_whose_merge_is_armed() -> None:
+def test_a_train_names_every_open_pr_into_its_base_whose_merge_is_armed() -> None:
+    """A PR armed into another base (a release branch) merges there by
+    design and never lands beside the train's merges."""
+    armed = {"mergeMethod": "SQUASH"}
     prs = [
-        {"number": 5, "title": "feat: five", "autoMergeRequest": {"mergeMethod": "SQUASH"}},
-        {"number": 6, "title": "fix: six", "autoMergeRequest": None},
-        {"number": 7, "title": "docs: seven", "autoMergeRequest": {"mergeMethod": "SQUASH"}},
+        {"number": 5, "title": "feat: five", "baseRefName": train.MAIN, "autoMergeRequest": armed},
+        {"number": 6, "title": "fix: six", "baseRefName": train.MAIN, "autoMergeRequest": None},
+        {"number": 8, "title": "fix: backport", "baseRefName": "release/0.9", "autoMergeRequest": armed},
+        {"number": 7, "title": "docs: seven", "baseRefName": train.MAIN, "autoMergeRequest": armed},
     ]
     refusal = train.armed_refusal(prs)
     assert refusal is not None
@@ -422,7 +426,7 @@ def test_a_train_names_every_open_pr_whose_merge_is_armed() -> None:
         "merges, on a base neither tested; let it merge or turn it off (`gh pr merge <number> --disable-auto`), "
         "then start the train; this one touched no PR, branch or checkout"
     )
-    assert train.armed_refusal(prs[1:2]) is None
+    assert train.armed_refusal(prs[1:3]) is None
 
 
 # A train in a process of its own: it holds the train lock while landing, and
