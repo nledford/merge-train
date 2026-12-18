@@ -1823,3 +1823,53 @@ def test_dropping_a_combined_run_cancels_it_and_waits_only_until_it_ends(
     assert ("gh", "run", "view", "100", "--json", "status") in gh.calls
     assert (gh.dispatched[100]["status"], gh.clock.monotonic(), ops.live) == ("completed", 0, {})
     assert gh.said[-1].startswith("couldn't delete train/x: ")
+
+
+class LandingUnreadable(FakeOps):
+    """GitHub confirms each merge, but the landing check after `fail_on` can't read main."""
+
+    def __init__(self, verdicts, fail_on: int) -> None:
+        super().__init__(verdicts)
+        self.fail_on = fail_on
+
+    def landed(self, commit):
+        if commit == f"sq{self.fail_on}":
+            raise Stop("git fetch failed")
+        return super().landed(commit)
+
+
+def test_a_failed_landing_check_after_a_batch_merge_records_it_unchecked(receipt: Receipt) -> None:
+    ops = LandingUnreadable([G], fail_on=2)
+    with pytest.raises(Stop) as stopped:
+        land_batch(_members(1, 2, 3), [], ops, receipt)
+    assert ops.merged == [1, 2]
+    assert "#2" in str(stopped.value) and "sq2" in str(stopped.value) and "git fetch failed" in str(stopped.value)
+    merges = receipt.data["merges"]
+    assert [m["pr"] for m in merges] == [1, 2]
+    assert merges[1]["merge_commit"] == "sq2"
+    assert merges[1]["verdict"] == train.UNCHECKED
+    assert merges[1]["parent"] is None and merges[1]["observed_tree"] is None
+    assert receipt.data["ungated"] == [
+        {"pr": 1, "commit": "sq1", "why": train.UNGATED},
+        {"pr": 2, "commit": "sq2", "why": train.UNGATED},
+    ]
+    assert receipt.data["gated"] == []
+    assert receipt.data["outcome"] == "prefix-landed"
+    assert ops.finished == [(1, False)]
+
+
+def test_a_failed_landing_check_after_a_direct_merge_records_it_unchecked(receipt: Receipt) -> None:
+    ops = LandingUnreadable([], fail_on=4)
+    ops.contains_tip = True
+    ops.heads_now[4] = "4" * 40
+    with pytest.raises(Stop) as stopped:
+        land_batch([], _members(4), ops, receipt)
+    assert ops.merged == [4]
+    assert "#4" in str(stopped.value) and "sq4" in str(stopped.value) and "git fetch failed" in str(stopped.value)
+    merge = receipt.data["merges"][0]
+    assert (merge["pr"], merge["merge_commit"], merge["verdict"]) == (4, "sq4", train.UNCHECKED)
+    assert merge["parent"] is None and merge["observed_tree"] is None
+    assert receipt.data["ungated"] == [{"pr": 4, "commit": "sq4", "why": train.UNCHECKED}]
+    assert receipt.data["gated"] == []
+    assert receipt.data["outcome"] == "prefix-landed"
+    assert ops.finished == []
