@@ -1480,6 +1480,7 @@ DISPATCH_ONLY = CONFIG.dispatch_only_job_prefixes
 # The required checks the CI workflow reports only on a pull_request run.
 PR_ONLY = CONFIG.pr_only_checks
 UNGATED = "prefix landed, tree not gated as such"
+UNCHECKED = "merged, but main couldn't be read to check it"
 
 
 @dataclass(frozen=True)
@@ -1970,6 +1971,20 @@ def settle(members: list[Member], ops, receipt: Receipt, kind: str) -> tuple[Bui
     raise Stop(f"no mergeable green run after {MAX_REBUILDS + 1} builds; nothing merged")
 
 
+def unchecked(member: Member, commit: str, tree: str) -> dict:
+    """The receipt's row for a merge GitHub confirmed whose landing on main
+    couldn't be read: what landed is unknown, not wrong."""
+    return {
+        "pr": member.number,
+        "head": member.head,
+        "merge_commit": commit,
+        "parent": None,
+        "observed_tree": None,
+        "expected_tree": tree,
+        "verdict": UNCHECKED,
+    }
+
+
 def merge_all(members: list[Member], built: Built, result: CIResult, ops, receipt: Receipt) -> None:
     """Merge each member in order, pinned to its tested head, re-reading it
     first; after each, main's new commit must sit on the one before and hold
@@ -1997,7 +2012,12 @@ def merge_all(members: list[Member], built: Built, result: CIResult, ops, receip
             commit = ops.merge(member)
         except Stop as refused:
             raise stop(f"#{member.number} merge refused: {refused}") from None
-        parent, observed = ops.landed(commit)
+        try:
+            parent, observed = ops.landed(commit)
+        except Stop as unread:
+            receipt.append("merges", unchecked(member, commit, tree))
+            landed.append((member.number, commit))
+            raise stop(f"#{member.number} merged as {commit}, but {UNCHECKED}: {unread}") from None
         verdict = landed_verdict(parent, observed, expected_parent, tree)
         receipt.append(
             "merges",
@@ -2152,7 +2172,14 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
         receipt.append("merges", {"pr": member.number, "verdict": "landed by the single-PR train (its own tree check)"})
         return
     commit = ops.merge(member)
-    parent, observed = ops.landed(commit)
+    try:
+        parent, observed = ops.landed(commit)
+    except Stop as unread:
+        receipt.append("merges", unchecked(member, commit, ops.tree_of(member.head)))
+        receipt.append("ungated", {"pr": member.number, "commit": commit, "why": UNCHECKED})
+        if receipt.data["outcome"] == "running":
+            receipt.update(outcome="prefix-landed")
+        raise Stop(f"#{member.number} merged directly as {commit}, but {UNCHECKED}: {unread}") from None
     verdict = landed_verdict(parent, observed, tip, ops.tree_of(member.head))
     receipt.append(
         "merges",
