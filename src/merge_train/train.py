@@ -32,8 +32,10 @@ without cleanup leaves it free.
 A merge a train armed outlives the train, so a train that leaves its wait
 without a merge (a stop, an error, Ctrl-C, SIGTERM) turns off the auto-merge
 it armed, and says so loudly if GitHub refuses; and a train, once it holds
-the lock, refuses with exit 3 while any open PR has auto-merge on (a train
-killed with SIGKILL, or a person, armed it), naming each one.
+the lock, refuses with exit 3 while any open PR into the base branch has
+auto-merge on (a train killed with SIGKILL, or a person, armed it), naming
+each one. A PR armed into another base (a release branch) merges there by
+design and doesn't count.
 
 Guards, each from an incident on 2026-12-06:
 - The PR number comes from the branch, never typed (#2073 passed as 2070).
@@ -397,11 +399,17 @@ def heavy_lock(who: str, tell=None):
 
 
 def armed_refusal(prs: list[dict]) -> str | None:
-    """Why no train may start beside these open PRs: one has auto-merge on.
-    A merge a train armed outlives it (a train killed with SIGKILL can't turn
-    it off), and GitHub would make it beside this train's merges, on a base
-    neither tested. None when no PR is armed."""
-    armed = [f"#{pr.get('number')} ({pr.get('title')})" for pr in prs if pr.get("autoMergeRequest")]
+    """Why no train may start beside these open PRs: one into the base branch
+    has auto-merge on. A merge a train armed outlives it (a train killed with
+    SIGKILL can't turn it off), and GitHub would make it beside this train's
+    merges, on a base neither tested. A PR into another base (a release
+    branch) merges there by arming, by design, and never lands beside the
+    train's merges. None when no such PR is armed."""
+    armed = [
+        f"#{pr.get('number')} ({pr.get('title')})"
+        for pr in prs
+        if pr.get("autoMergeRequest") and pr.get("baseRefName") == MAIN
+    ]
     if not armed:
         return None
     return (
