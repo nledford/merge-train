@@ -24,9 +24,10 @@ train holds the train lock.
 One train at a time (2026-12-18: a second train rebased and merged #2454
 while the first had #2449's merge armed): every train, a batch and a dry run
 too, holds state/train.lock from its start to its end, CI waits included. A
-second train refuses before it reads or touches anything, naming the
-holder's command, pid and start time. The lock is an flock, so a train
-killed without cleanup leaves it free.
+second train refuses before it touches any PR, branch or checkout, naming
+the holder's command, pid and start time on stderr (not in the train log,
+which is the running train's). The lock is an flock, so a train killed
+without cleanup leaves it free.
 
 Guards, each from an incident on 2026-12-06:
 - The PR number comes from the branch, never typed (#2073 passed as 2070).
@@ -157,8 +158,10 @@ class NoAnswer(Stop):
 
 
 class Busy(Exception):
-    """Another train holds `TRAIN_LOCK`; this one did nothing. Not a `Stop`:
-    no PR of this train was touched, and it exits with its own code."""
+    """This train may not start: another holds `TRAIN_LOCK`. Not a `Stop`: it
+    touched no PR, branch or checkout, it exits with its own code, and it
+    says so on stderr alone (`refuse`), since the train log is the running
+    train's."""
 
 
 def say(text: str) -> None:
@@ -386,6 +389,18 @@ def heavy_lock(who: str, tell=None):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+# What a refused train did: it may have made the state dir and the lock file.
+UNTOUCHED = "this one touched no PR, branch or checkout"
+
+
+def refuse(busy: Busy) -> None:
+    """A refused train's one line, on stderr alone: `say` would append it to
+    the train log, where a watcher of the running train would read "train:
+    STOP" while that train runs on. stderr is line-buffered, so the line
+    needs no flush."""
+    print(f"train: STOP: {busy}", file=sys.stderr)
+
+
 @contextlib.contextmanager
 def train_lock(argv: list[str]):
     """One train at a time, single or batch, a dry run too: held from before
@@ -405,9 +420,9 @@ def train_lock(argv: list[str]):
             if not holder:
                 # Taken, its line not yet written: a holder's first moment.
                 raise Busy(
-                    "another train holds state/train.lock (it hasn't said who it is yet); this one did nothing"
+                    "another train holds state/train.lock (it hasn't said who it is yet); " + UNTOUCHED
                 ) from None
-            raise Busy(f"another train holds state/train.lock: {holder}; this one did nothing") from None
+            raise Busy(f"another train holds state/train.lock: {holder}; {UNTOUCHED}") from None
         f.seek(0)
         f.truncate()
         started = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -2763,7 +2778,7 @@ def main(argv: list[str]) -> int:
         try:
             run_batch(numbers, dry_run, argv)
         except Busy as busy:
-            say(f"STOP: {busy}")
+            refuse(busy)
             return 3
         except Stop as stop:
             say(f"STOP: {stop}")
@@ -2780,7 +2795,7 @@ def main(argv: list[str]) -> int:
             for index, name in enumerate(names):
                 land(name, ask, fixes_main and index == 0)
     except Busy as busy:
-        say(f"STOP: {busy}")
+        refuse(busy)
         return 3
     except Stop as stop:
         say(f"STOP: {stop}")
