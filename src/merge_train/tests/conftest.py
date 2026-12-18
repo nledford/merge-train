@@ -95,6 +95,28 @@ def _clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
 
 
+# What the suite's own gh says: any gh call no test fakes fails with it.
+GH_BLOCKED = "gh is blocked in the merge_train tests: fake this call (patch train, or put a stub gh first on PATH)"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gh(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A gh first on PATH that always fails, and gh's config folder empty:
+    a call whose patch no longer reaches the code (a moved function, a new
+    call path) would otherwise run the real gh with the developer's
+    credentials against the configured repository. A test's own stub gh,
+    put on PATH by the test, still comes before this one."""
+    stub_dir = tmp_path_factory.mktemp("no-gh")
+    stub = stub_dir / "gh"
+    stub.write_text(f"#!/bin/sh\necho '{GH_BLOCKED}' >&2\nexit 1\n")
+    stub.chmod(0o755)
+    config_dir = tmp_path_factory.mktemp("gh-config")
+    monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(config_dir))
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST"):
+        monkeypatch.delenv(key, raising=False)
+
+
 @cache
 def _configured() -> config.Config:
     """The suite's configuration as its file has it."""
