@@ -338,3 +338,54 @@ def test_a_batch_merge_whose_tree_differs_stops_with_nothing_gated(world: World)
     assert data["gated"] == []
     assert [entry["pr"] for entry in data["ungated"]] == [1]
     assert world.gh.prs[2].state == "OPEN"
+
+
+# --- a merge that gives no answer --------------------------------------------
+
+
+def direct(world: World, numbers: list[int]) -> Receipt:
+    """Land each PR singly; each contains main's tip, so each merges directly."""
+    receipt = Receipt(world.base / "receipt.json", {})
+    land_batch([], [world.member(n) for n in numbers], GitHubBatch(dry_run=False), receipt)
+    return receipt
+
+
+def unanswered_world(world: World, settles: tuple[int, str | None]) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.gh.unanswered[1] = settles
+
+
+@pytest.mark.parametrize("path", ["batch", "direct"])
+def test_an_unanswered_merge_that_github_completes_later_is_recorded_and_tree_checked(world: World, path: str) -> None:
+    unanswered_world(world, (3, "MERGED"))
+    receipt = batch(world, [1, 2])[0] if path == "batch" else direct(world, [1, 2])
+    data = json.loads(receipt.path.read_text())
+    first = data["merges"][0]
+    assert (first["pr"], first["merge_commit"], first["verdict"]) == (1, world.gh.prs[1].merge_commit, "ok")
+    assert first["observed_tree"] == first["expected_tree"]
+    assert world.gh.prs[2].state == "MERGED"
+
+
+@pytest.mark.parametrize("path", ["batch", "direct"])
+def test_an_unanswered_merge_never_seen_merged_stops_as_unknown_and_starts_nothing_else(
+    world: World, path: str
+) -> None:
+    unanswered_world(world, (1_000_000, None))
+    base = world.main()
+    with pytest.raises(Stop, match="#1: the merge gave no answer .*isn't merged after 5 min; its outcome is unknown"):
+        batch(world, [1, 2]) if path == "batch" else direct(world, [1, 2])
+    assert world.gh.clock.monotonic() >= train.MERGE_ANSWER_S
+    assert world.main() == base
+    assert world.gh.prs[2].state == "OPEN"
+    assert not any(call[3].endswith("/2/merge") for call in world.gh.calls if call[1:3] == ("api", "-X"))
+
+
+@pytest.mark.parametrize("path", ["batch", "direct"])
+def test_an_unanswered_merge_then_closed_is_refused(world: World, path: str) -> None:
+    unanswered_world(world, (2, "CLOSED"))
+    base = world.main()
+    with pytest.raises(Stop, match="#1: the merge gave no answer and the PR was closed, not merged"):
+        batch(world, [1, 2]) if path == "batch" else direct(world, [1, 2])
+    assert world.main() == base
+    assert world.gh.prs[2].state == "OPEN"

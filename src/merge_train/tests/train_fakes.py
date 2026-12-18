@@ -177,6 +177,10 @@ class FakeGitHub:
         self.on_dispatch: Callable[[FakeGitHub, dict], None] = lambda gh, run: None
         self.on_read: Callable[[FakeGitHub, int], None] = lambda gh, number: None
         self.tamper: set[int] = set()  # PRs whose merge GitHub lands with an extra change
+        # PRs whose REST merge gives no answer: (reads of the PR until it
+        # settles, then "MERGED" or "CLOSED"; None: it never settles)
+        self.unanswered: dict[int, tuple[int, str | None]] = {}
+        self.pending: dict[int, tuple[str, str]] = {}  # an unanswered merge's sha and title
         self.rules: list[dict] = [
             {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}},
             {
@@ -242,7 +246,16 @@ class FakeGitHub:
         }
 
     def pr_state(self, pr: FakePR) -> dict:
-        """PR_STATE's answer; GitHub merges a PR with auto-merge on once its required checks pass."""
+        """PR_STATE's answer; GitHub merges a PR with auto-merge on once its
+        required checks pass, and settles an unanswered merge after its reads."""
+        if pr.number in self.pending:
+            reads, outcome = self.unanswered[pr.number]
+            self.unanswered[pr.number] = (reads - 1, outcome)
+            if reads <= 1 and outcome == "MERGED":
+                self.squash(pr, *self.pending.pop(pr.number))
+            elif reads <= 1 and outcome == "CLOSED":
+                pr.state = "CLOSED"
+                del self.pending[pr.number]
         if pr.state == "OPEN" and pr.auto_merge and self.green(pr):
             self.squash(pr, self.head(pr), pr.title)
         return {
@@ -575,6 +588,9 @@ class FakeGitHub:
             return subprocess.CompletedProcess(
                 ("gh",), 1, "", "Head branch was modified. Review and try the merge again."
             )
+        if number in self.unanswered:
+            self.pending[number] = (sha, title.removesuffix(f" (#{number})"))
+            raise subprocess.TimeoutExpired(("gh", "api"), train.GH_TIMEOUT_S)
         return {"sha": self.squash(pr, sha, title.removesuffix(f" (#{number})"))}
 
     def dispatch(self, branch: str) -> str:
