@@ -488,6 +488,7 @@ class Trains:
     second_work: list[str] = field(default_factory=list)
     second_exit: int | None = None
     second_said: list[str] = field(default_factory=list)
+    second_gh: list[tuple[str, ...]] = field(default_factory=list)
     started: datetime | None = None
     in_second: bool = False
 
@@ -505,33 +506,37 @@ def _a_train_runs(trains: Trains, argv: str) -> None:
     trains.first = argv.split()
 
 
-@when(parsers.parse('a second train starts "{second}" while the first lands'))
-def _second_train(trains: Trains, second: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The first train's work starts the second train, so the second starts
-    while the first is mid-train: a single train's work is a PR's landing; a
-    batch's starts with its first read, which then ends the batch."""
-    said: list[str] = []
-    monkeypatch.setattr(train, "say", said.append)
+@when(parsers.parse('a second train starts "{second}" while the first lands its last PR'))
+def _second_train(trains: Trains, gh: FakeGitHub, second: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first train's last piece of work starts the second train, so the
+    second starts while the first is mid-train: a single train's work is
+    each PR's landing; a batch's is its preflight, after which the test ends
+    the batch."""
 
-    def work(what: str) -> None:
+    def work(what: str, last: bool) -> None:
         if trains.in_second:
             trains.second_work.append(what)
             return
         trains.first_work.append(what)
+        if not last:
+            return
         trains.in_second = True
-        before = len(said)
+        said, calls = len(gh.said), len(gh.calls)
         try:
             trains.second_exit = train.main(second.split())
         finally:
             trains.in_second = False
-        trains.second_said = said[before:]
+        trains.second_said, trains.second_gh = gh.said[said:], gh.calls[calls:]
 
-    def batch_read(what: str, read: object) -> None:
-        work(f"batch read: {what}")
-        raise Stop("the batch ends after its first read")
+    def land(name: str, ask: bool, fixes_main: bool = False) -> None:
+        work(f"land {name}", name == trains.first[-1])
 
-    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: work(f"land {name}"))
-    monkeypatch.setattr(train, "read_retrying", batch_read)
+    def preflight(rules: object) -> list[str]:
+        work("batch", True)
+        return ["the test ends the batch here"]
+
+    monkeypatch.setattr(train, "land", land)
+    monkeypatch.setattr(train, "preflight_problems", preflight)
     trains.started = datetime.now().astimezone().replace(microsecond=0)
     trains.first_exit = train.main(trains.first)
 
@@ -550,11 +555,12 @@ def _second_refuses(trains: Trains) -> None:
 @then("the second train did nothing")
 def _second_did_nothing(trains: Trains) -> None:
     assert trains.second_work == []
+    assert trains.second_gh == []
 
 
-@then("the first train goes on")
-def _first_goes_on(trains: Trains) -> None:
-    assert len(trains.first_work) == 1
+@then(parsers.parse('the first train goes on, through "{work}"'))
+def _first_goes_on(trains: Trains, work: str) -> None:
+    assert trains.first_work == work.split(", ")
     assert trains.first_exit != 3
 
 

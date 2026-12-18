@@ -298,22 +298,23 @@ TRAINS = [["q-a"], ["--batch", "1", "2"]]
 
 @pytest.fixture
 def train_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The train lock in this test's own folder, its state dir not yet
-    made (as on a first run): under mutmut the configured state dir can be
-    shared by tests run in parallel."""
+    """The train lock and log in this test's own folder, its state dir not
+    yet made (as on a first run): under mutmut the configured state dir can
+    be shared by tests run in parallel."""
     path = tmp_path / "scratch" / "state" / "train.lock"
     monkeypatch.setattr(train, "TRAIN_LOCK", path)
+    monkeypatch.setattr(train, "TRAIN_LOG", path.with_name("train.log"))
     return path
 
 
-def train_work(monkeypatch: pytest.MonkeyPatch, work) -> list[str]:
+def train_work(monkeypatch: pytest.MonkeyPatch, work) -> FakeGitHub:
     """`work` as both kinds of train's work: a PR's landing, and a batch's
-    first read; what the train says, collected."""
-    said: list[str] = []
-    monkeypatch.setattr(train, "say", said.append)
+    preflight (after which the batch ends); GitHub faked, the train's lines
+    in its `said`."""
+    gh = FakeGitHub(monkeypatch)
     monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: work())
-    monkeypatch.setattr(train, "read_retrying", lambda what, read: work())
-    return said
+    monkeypatch.setattr(train, "preflight_problems", lambda rules: work() or ["the test ends the batch here"])
+    return gh
 
 
 @pytest.mark.parametrize("argv", TRAINS)
@@ -358,13 +359,15 @@ def test_a_train_refuses_a_holder_that_hasnt_named_itself_yet(
     """The lock is the holder's flock, not its line: a holder that has taken
     it and not yet written who it is still holds it."""
     did: list[bool] = []
-    said = train_work(monkeypatch, lambda: did.append(True))
+    gh = train_work(monkeypatch, lambda: did.append(True))
     train_lock.parent.mkdir(parents=True)
     with train_lock.open("a+") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert train.main(["q-a"]) == 3
     assert did == []
-    assert said == ["STOP: another train holds state/train.lock (it hasn't said who it is yet); this one did nothing"]
+    assert gh.said == [
+        "STOP: another train holds state/train.lock (it hasn't said who it is yet); this one did nothing"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -380,7 +383,7 @@ def test_a_single_train_lands_each_worktree_in_turn(
 ) -> None:
     """Only the first PR is the fix for main's red; CodeRabbit is asked for each."""
     calls: list[tuple[str, bool, bool]] = []
-    monkeypatch.setattr(train, "say", lambda _: None)
+    FakeGitHub(monkeypatch)
     monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: calls.append((name, ask, fixes_main)))
     assert train.main(argv) == 0
     assert calls == landed
@@ -439,8 +442,7 @@ def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
         holder.wait(10)
         landed: list[str] = []
         third: list[int] = []
-        said: list[str] = []
-        monkeypatch.setattr(train, "say", said.append)
+        gh = FakeGitHub(monkeypatch)
 
         def land(name: str, ask: bool, fixes_main: bool = False) -> None:
             landed.append(name)
@@ -450,7 +452,7 @@ def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
         monkeypatch.setattr(train, "land", land)
         assert train.main(["q-b"]) == 0
         assert (landed, third) == (["q-b"], [3])
-        (refusal,) = [line for line in said if line.startswith("STOP: ")]
+        (refusal,) = [line for line in gh.said if line.startswith("STOP: ")]
         assert f"merge-train run q-b (pid {os.getpid()}, since " in refusal
         assert f"pid {holder.pid}" not in refusal
     finally:

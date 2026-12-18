@@ -6,15 +6,16 @@ Feature: One train at a time
 
   Scenario Outline: A second train refuses while another runs
     Given a train runs "<first>"
-    When a second train starts "<second>" while the first lands
+    When a second train starts "<second>" while the first lands its last PR
     Then the second train refuses, naming the first train's process, command and start time
     And the second train did nothing
-    And the first train goes on
+    And the first train goes on, through "<work>"
 
     Examples:
-      | first                 | second                |
-      | q-a                   | q-b                   |
-      | --batch 1 2           | q-b                   |
-      | q-a                   | --batch 3 4           |
-      | --batch 1 2           | --batch --dry-run 3 4 |
-      | --batch --dry-run 1 2 | q-b                   |
+      | first                 | second                | work               |
+      | q-a                   | q-b                   | land q-a           |
+      | q-a q-b               | q-c                   | land q-a, land q-b |
+      | --batch 1 2           | q-b                   | batch              |
+      | q-a                   | --batch 3 4           | land q-a           |
+      | --batch 1 2           | --batch --dry-run 3 4 | batch              |
+      | --batch --dry-run 1 2 | q-b                   | batch              |

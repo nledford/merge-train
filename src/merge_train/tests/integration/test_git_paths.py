@@ -44,6 +44,8 @@ class World:
             "WORKTREES": self.root / ".worktrees",
             "SCRATCH": state,
             "HEAVY_LOCK": state / "heavy.lock",
+            "TRAIN_LOCK": state / "train.lock",
+            "TRAIN_LOG": state / "train.log",
             "BUNDLES": base / "bundles",
             "BATCH_WT": self.root / ".worktrees" / "train-batch",
             "OPTIONAL_FAILURES": state / "main-optional-failures.log",
@@ -277,6 +279,29 @@ def test_a_batch_interrupted_after_its_run_still_records_the_runs_cost(
     attempt = json.loads(path.read_text())["attempts"][0]
     assert (attempt["run_id"], attempt["runner_seconds_complete"]) == (100, True)
     assert attempt["runner_seconds"] is not None
+
+
+def test_a_second_train_started_during_a_batchs_ci_run_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch holds the train lock through its landing, CI wait included,
+    not only through its preflight."""
+    monkeypatch.setattr(train, "RECEIPTS", world.base / "state" / "receipts")
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.pr(3, "c", "c.txt", "C\n", draft=False)
+    second: list[int] = []
+
+    def start_a_second_train(gh: FakeGitHub, run: dict) -> None:
+        if not second:
+            second.append(train.main(["c"]))
+
+    world.gh.on_dispatch = start_a_second_train
+    base = world.main()
+    assert train.main(["--batch", "1", "2"]) == 0
+    assert second == [3]
+    assert world.log(base) == ["feat: change b.txt (#2)", "feat: change a.txt (#1)"]
+    assert world.gh.prs[3].state == "OPEN"
 
 
 def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(world: World) -> None:
