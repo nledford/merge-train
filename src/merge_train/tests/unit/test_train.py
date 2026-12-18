@@ -367,6 +367,39 @@ def test_a_train_refuses_a_holder_that_hasnt_named_itself_yet(
     assert said == ["STOP: another train holds state/train.lock (it hasn't said who it is yet); this one did nothing"]
 
 
+@pytest.mark.parametrize(
+    ("argv", "landed"),
+    [
+        (["q-a", "q-b"], [("q-a", False, False), ("q-b", False, False)]),
+        (["--fixes-main", "q-a", "q-b"], [("q-a", False, True), ("q-b", False, False)]),
+        (["q-a", "--coderabbit"], [("q-a", True, False)]),
+    ],
+)
+def test_a_single_train_lands_each_worktree_in_turn(
+    argv: list[str], landed: list[tuple[str, bool, bool]], train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the first PR is the fix for main's red; CodeRabbit is asked for each."""
+    calls: list[tuple[str, bool, bool]] = []
+    monkeypatch.setattr(train, "say", lambda _: None)
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: calls.append((name, ask, fixes_main)))
+    assert train.main(argv) == 0
+    assert calls == landed
+
+
+@pytest.mark.parametrize(
+    ("argv", "numbers", "dry_run"),
+    [(["--batch", "3", "1"], [3, 1], False), (["--batch", "3", "--dry-run", "1"], [3, 1], True)],
+)
+def test_a_batch_train_runs_its_prs_in_the_order_given(
+    argv: list[str], numbers: list[int], dry_run: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[list[int], bool, list[str]]] = []
+    monkeypatch.setattr(train, "say", lambda _: None)
+    monkeypatch.setattr(train, "run_batch", lambda *args: calls.append(args))
+    assert train.main(argv) == 0
+    assert calls == [(numbers, dry_run, argv)]
+
+
 # A train in a process of its own: it holds the train lock while landing, and
 # its landing starts a long-lived child process (as a gate or gh's event
 # listener would), prints the child's pid, and sleeps.
