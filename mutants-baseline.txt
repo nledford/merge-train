@@ -157,18 +157,17 @@ merge_train.train.x_clean_up__mutmut_65 [7fd2cc2ab463] survived: clean_up's subp
 merge_train.train.x_land__mutmut_1 [06124c1e4ffb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_6 [33623a569487] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_178 [4d081005303b] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_259 [eda09b4f8b50] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_260 [ba6878739edc] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_262 [ea806ec73831] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_314 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_316 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_318 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_319 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_320 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_321 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_322 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_323 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_391 [c96e62e50a7e] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_260 [eda09b4f8b50] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_261 [ba6878739edc] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_263 [ea806ec73831] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_315 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_317 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_319 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_320 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_321 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_322 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_323 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_324 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land_one__mutmut_98 [a4115447a56c] survived: the after-merge receipt's fields aren't all asserted; #40
 merge_train.train.x_main__mutmut_1 [c729a2a087f1] no tests: the train's command line isn't tested in-process yet; #41
 merge_train.train.x_main__mutmut_2 [76a0d4259e92] no tests: the train's command line isn't tested in-process yet; #41
@@ -217,65 +216,65 @@ merge_train.train.x_required_checks_passed__mutmut_14 [3d3ef119fde7] survived: t
 merge_train.train.x_rerun_dropped__mutmut_98 [b8f8cb605ad4] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
 merge_train.train.x_rerun_dropped__mutmut_99 [ab61e08dd180] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
 merge_train.train.x_rerun_dropped__mutmut_101 [9fffdf0f19e0] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
-merge_train.train.x_run_batch__mutmut_1 [76a66f3078ab] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_2 [a24929ffb4e2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_3 [bea7b4265663] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_4 [d61b49ba13dd] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_5 [b9b9ce8f5fcf] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_6 [34274f0cce57] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_7 [d3c208abb300] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_8 [546d96cdf3c2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_9 [ee2876eef298] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_10 [9791e27f62a0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_11 [87d84a5c549f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_12 [762755955162] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_13 [cdff5bd0e9f0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_14 [2a2d9927f560] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_15 [22f164821247] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_16 [5a2a23419c58] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_17 [733112c06320] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_77 [b28ce01e07fb] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_78 [e66be18d9b8c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_79 [56cabaed43f7] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_80 [84aa3e5f4f58] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_81 [de2792350b36] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_82 [d1c67f5d1a96] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_87 [5be737ab314c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_88 [18ce9dc6317f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_89 [b63255bb8e69] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_90 [b47efcfffcaf] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_91 [aea662c19bdc] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_97 [047742b4cf31] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_98 [6bd9a693d6ef] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_99 [c3423daa5dfb] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_100 [724dfd8dd22c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_101 [9679a03ad5d4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_102 [22ece99d7d61] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_103 [e43ccc03b849] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_104 [201c21fc003f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_105 [fe9ef6a49a6a] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_106 [8adec9cda649] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_164 [263454395c26] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_165 [09186b0c03b2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_166 [bd360a8088da] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_167 [4228a8a13f50] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_168 [53f779f5840b] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_169 [4ca70a108a6b] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_170 [d5c47e206071] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_171 [bb2ca4194288] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_172 [9a62ef99cbc4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_173 [52525a32e185] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_174 [569022762e87] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_175 [f24fd9e8e2e4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_176 [d0c9e176f454] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_177 [319a0901c371] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_178 [4a0d31e8de68] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_179 [df115b50503a] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_180 [a9049605208c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_181 [aa304ef06bd5] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_182 [2cd0143f5ac6] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_183 [d211db4411b0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
-merge_train.train.x_run_batch__mutmut_184 [3412d9eb8209] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_2 [76a66f3078ab] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_3 [a24929ffb4e2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_4 [bea7b4265663] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_5 [d61b49ba13dd] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_6 [b9b9ce8f5fcf] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_7 [34274f0cce57] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_8 [d3c208abb300] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_9 [546d96cdf3c2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_10 [ee2876eef298] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_11 [9791e27f62a0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_12 [87d84a5c549f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_13 [762755955162] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_14 [cdff5bd0e9f0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_15 [2a2d9927f560] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_16 [22f164821247] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_17 [5a2a23419c58] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_18 [733112c06320] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_78 [b28ce01e07fb] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_79 [e66be18d9b8c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_80 [56cabaed43f7] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_81 [84aa3e5f4f58] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_82 [de2792350b36] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_83 [d1c67f5d1a96] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_88 [5be737ab314c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_89 [18ce9dc6317f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_90 [b63255bb8e69] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_91 [b47efcfffcaf] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_92 [aea662c19bdc] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_98 [047742b4cf31] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_99 [6bd9a693d6ef] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_100 [c3423daa5dfb] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_101 [724dfd8dd22c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_102 [9679a03ad5d4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_103 [22ece99d7d61] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_104 [e43ccc03b849] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_105 [201c21fc003f] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_106 [fe9ef6a49a6a] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_107 [8adec9cda649] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_165 [263454395c26] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_166 [09186b0c03b2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_167 [bd360a8088da] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_168 [4228a8a13f50] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_169 [53f779f5840b] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_170 [4ca70a108a6b] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_171 [d5c47e206071] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_172 [bb2ca4194288] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_173 [9a62ef99cbc4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_174 [52525a32e185] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_175 [569022762e87] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_176 [f24fd9e8e2e4] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_177 [d0c9e176f454] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_178 [319a0901c371] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_179 [4a0d31e8de68] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_180 [df115b50503a] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_181 [a9049605208c] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_182 [aa304ef06bd5] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_183 [2cd0143f5ac6] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_184 [d211db4411b0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
+merge_train.train.x_run_batch__mutmut_185 [3412d9eb8209] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
 merge_train.train.xǁConflictǁ__init____mutmut_1 [08e6d3c97587] survived: the conflict's message text isn't asserted; #50
 merge_train.train.xǁGitHubBatchǁci__mutmut_70 [b7b2f9a76e4a] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁci__mutmut_119 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51

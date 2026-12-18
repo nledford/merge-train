@@ -3,6 +3,7 @@ stepped through the fake GitHub and the scripted batch (train_fakes)."""
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -471,6 +472,145 @@ def _local_failure_recorded(outcome: Outcome) -> None:
 def _left(outcome: Outcome, number: int) -> None:
     assert number not in landed(outcome).merged
     assert outcome.stop is not None and "the rest is left for the next batch" in str(outcome.stop)
+
+
+# --- one train at a time ---------------------------------------------------------
+
+
+@dataclass
+class Trains:
+    """Two trains, the second started while the first does its work: what
+    each did (a PR landed, a batch run) and what the second said."""
+
+    first: list[str] = field(default_factory=list)
+    first_work: list[str] = field(default_factory=list)
+    first_exit: int | None = None
+    second_work: list[str] = field(default_factory=list)
+    second_exit: int | None = None
+    second_said: list[str] = field(default_factory=list)
+    second_err: str = ""
+    second_gh: list[tuple[str, ...]] = field(default_factory=list)
+    started: datetime | None = None
+    in_second: bool = False
+
+
+@pytest.fixture
+def trains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Trains:
+    # This test's own lock: under mutmut the configured state dir can be
+    # shared by tests run in parallel.
+    monkeypatch.setattr(train, "TRAIN_LOCK", tmp_path / "scratch" / "state" / "train.lock")
+    return Trains()
+
+
+@given(parsers.parse('a train runs "{argv}"'))
+def _a_train_runs(trains: Trains, argv: str) -> None:
+    trains.first = argv.split()
+
+
+@when(parsers.parse('a second train starts "{second}" while the first lands its last PR'))
+def _second_train(
+    trains: Trains, gh: FakeGitHub, second: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first train's last piece of work starts the second train, so the
+    second starts while the first is mid-train: a single train's work is
+    each PR's landing; a batch's is its preflight, after which the test ends
+    the batch."""
+
+    def work(what: str, last: bool) -> None:
+        if trains.in_second:
+            trains.second_work.append(what)
+            return
+        trains.first_work.append(what)
+        if not last:
+            return
+        trains.in_second = True
+        said, calls = len(gh.said), len(gh.calls)
+        capsys.readouterr()
+        try:
+            trains.second_exit = train.main(second.split())
+        finally:
+            trains.in_second = False
+        trains.second_said, trains.second_gh = gh.said[said:], gh.calls[calls:]
+        trains.second_err = capsys.readouterr().err
+
+    def land(name: str, ask: bool, fixes_main: bool = False) -> None:
+        work(f"land {name}", name == trains.first[-1])
+
+    def preflight(rules: object) -> list[str]:
+        work("batch", True)
+        return ["the test ends the batch here"]
+
+    monkeypatch.setattr(train, "land", land)
+    monkeypatch.setattr(train, "preflight_problems", preflight)
+    trains.started = datetime.now().astimezone().replace(microsecond=0)
+    trains.first_exit = train.main(trains.first)
+
+
+@then("the second train refuses, naming the first train's process, command and start time")
+def _second_refuses(trains: Trains) -> None:
+    assert trains.second_exit == 3, trains.second_err
+    (said,) = trains.second_err.splitlines()
+    assert said.startswith("train: STOP: another train holds state/train.lock: "), said
+    assert f"merge-train run {' '.join(trains.first)} (pid {os.getpid()}, since " in said, said
+    assert said.endswith("; this one touched no PR, branch or checkout"), said
+    since = re.search(r"since (\S+)\)", said)
+    assert since is not None and trains.started is not None
+    assert trains.started <= datetime.fromisoformat(since[1]) <= datetime.now().astimezone(), said
+
+
+@then("the second train touched nothing and wrote nothing to the train's log")
+def _second_did_nothing(trains: Trains) -> None:
+    assert trains.second_work == []
+    assert trains.second_gh == []
+    assert trains.second_said == []
+
+
+@then(parsers.parse('the first train goes on, through "{work}"'))
+def _first_goes_on(trains: Trains, work: str) -> None:
+    assert trains.first_work == work.split(", ")
+    assert trains.first_exit != 3
+
+
+@given(parsers.parse('PR #{number:d} "{title}" into {base} has auto-merge on'))
+def _armed(gh: FakeGitHub, number: int, title: str, base: str) -> None:
+    gh.open_pr(number, f"feat/{number}", title=title, base=base, auto_merge=True)
+
+
+@when(parsers.parse('a train runs "{argv}" alone'))
+def _a_train_alone(
+    trains: Trains, gh: FakeGitHub, argv: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def preflight(rules: object) -> list[str]:
+        trains.first_work.append("batch")
+        return ["the test ends the batch here"]
+
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: trains.first_work.append(f"land {name}"))
+    monkeypatch.setattr(train, "preflight_problems", preflight)
+    capsys.readouterr()
+    trains.first_exit = train.main(argv.split())
+    trains.second_err = capsys.readouterr().err
+
+
+@then(parsers.parse('the train goes on, through "{work}"'))
+def _goes_on(trains: Trains, work: str) -> None:
+    assert trains.first_work == work.split(", ")
+    assert trains.first_exit != 3, trains.second_err
+    assert trains.second_err == ""
+
+
+@then(parsers.parse('the train refuses, naming PR #{number:d} "{title}"'))
+def _refuses_armed(trains: Trains, number: int, title: str) -> None:
+    assert trains.first_exit == 3, trains.second_err
+    (said,) = trains.second_err.splitlines()
+    assert said.startswith(f"train: STOP: auto-merge is on for #{number} ({title}): "), said
+    assert said.endswith("; this one touched no PR, branch or checkout"), said
+
+
+@then("the train read the open PRs and touched nothing")
+def _touched_nothing(trains: Trains, gh: FakeGitHub) -> None:
+    assert trains.first_work == []
+    assert [call[1:3] for call in gh.calls] == [("pr", "list")]
+    assert all(pr.auto_merge for pr in gh.prs.values())
 
 
 # --- shared ----------------------------------------------------------------------

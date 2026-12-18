@@ -1,7 +1,11 @@
 """Decision tests for train.py: `uvx --with pytest pytest tests`."""
 
+import contextlib
 import fcntl
+import os
+import signal
 import subprocess
+import sys
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -286,6 +290,241 @@ def test_the_lock_is_released_when_the_body_raises(lock: Path) -> None:
     with pytest.raises(Stop), heavy_lock("train.py", tell=lambda _: None):
         raise Stop("x")
     assert free(lock)
+
+
+# The trains `main` runs: a single train's worktrees, and a batch.
+TRAINS = [["q-a"], ["--batch", "1", "2"]]
+
+
+@pytest.fixture
+def train_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The train lock and log in this test's own folder, its state dir not
+    yet made (as on a first run): under mutmut the configured state dir can
+    be shared by tests run in parallel."""
+    path = tmp_path / "scratch" / "state" / "train.lock"
+    monkeypatch.setattr(train, "TRAIN_LOCK", path)
+    monkeypatch.setattr(train, "TRAIN_LOG", path.with_name("train.log"))
+    return path
+
+
+def train_work(monkeypatch: pytest.MonkeyPatch, work) -> FakeGitHub:
+    """`work` as both kinds of train's work: a PR's landing, and a batch's
+    preflight (after which the batch ends); GitHub faked, the train's lines
+    in its `said`."""
+    gh = FakeGitHub(monkeypatch)
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: work())
+    monkeypatch.setattr(train, "preflight_problems", lambda rules: work() or ["the test ends the batch here"])
+    return gh
+
+
+@pytest.mark.parametrize("argv", TRAINS)
+def test_a_train_that_stops_releases_the_train_lock(
+    argv: list[str], train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[bool] = []
+
+    def stop() -> None:
+        held.append(not free(train_lock))
+        raise Stop("x")
+
+    train_work(monkeypatch, stop)
+    assert train.main(argv) == 1
+    assert held == [True]
+    assert free(train_lock)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+@pytest.mark.parametrize("argv", TRAINS)
+def test_a_train_that_raises_releases_the_train_lock(
+    argv: list[str], error: type[BaseException], train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected error, or Ctrl-C (SIGINT's KeyboardInterrupt), on its
+    way out of the train."""
+    held: list[bool] = []
+
+    def fail() -> None:
+        held.append(not free(train_lock))
+        raise error
+
+    train_work(monkeypatch, fail)
+    with pytest.raises(error):
+        train.main(argv)
+    assert held == [True]
+    assert free(train_lock)
+
+
+def test_a_train_refuses_a_holder_that_hasnt_named_itself_yet(
+    train_lock: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The lock is the holder's flock, not its line: a holder that has taken
+    it and not yet written who it is still holds it. The refusal goes to
+    stderr alone: the train log is the running train's."""
+    did: list[bool] = []
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: did.append(True))
+    train_lock.parent.mkdir(parents=True)
+    with train_lock.open("a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert train.main(["q-a"]) == 3
+    assert did == []
+    assert capsys.readouterr() == (
+        "",
+        (
+            "train: STOP: another train holds state/train.lock (it hasn't said who it is yet); "
+            "this one touched no PR, branch or checkout\n"
+        ),
+    )
+    assert not train.TRAIN_LOG.exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "landed"),
+    [
+        (["q-a", "q-b"], [("q-a", False, False), ("q-b", False, False)]),
+        (["--fixes-main", "q-a", "q-b"], [("q-a", False, True), ("q-b", False, False)]),
+        (["q-a", "--coderabbit"], [("q-a", True, False)]),
+    ],
+)
+def test_a_single_train_lands_each_worktree_in_turn(
+    argv: list[str], landed: list[tuple[str, bool, bool]], train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the first PR is the fix for main's red; CodeRabbit is asked for each."""
+    calls: list[tuple[str, bool, bool]] = []
+    FakeGitHub(monkeypatch)
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: calls.append((name, ask, fixes_main)))
+    assert train.main(argv) == 0
+    assert calls == landed
+
+
+@pytest.mark.parametrize(
+    ("argv", "numbers", "dry_run"),
+    [(["--batch", "3", "1"], [3, 1], False), (["--batch", "3", "--dry-run", "1"], [3, 1], True)],
+)
+def test_a_batch_train_runs_its_prs_in_the_order_given(
+    argv: list[str], numbers: list[int], dry_run: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[list[int], bool, list[str]]] = []
+    monkeypatch.setattr(train, "say", lambda _: None)
+    monkeypatch.setattr(train, "run_batch", lambda *args: calls.append(args))
+    assert train.main(argv) == 0
+    assert calls == [(numbers, dry_run, argv)]
+
+
+def test_a_train_names_every_open_pr_into_its_base_whose_merge_is_armed() -> None:
+    """A PR armed into another base (a release branch) merges there by
+    design and never lands beside the train's merges."""
+    armed = {"mergeMethod": "SQUASH"}
+    prs = [
+        {"number": 5, "title": "feat: five", "baseRefName": train.MAIN, "autoMergeRequest": armed},
+        {"number": 6, "title": "fix: six", "baseRefName": train.MAIN, "autoMergeRequest": None},
+        {"number": 8, "title": "fix: backport", "baseRefName": "release/0.9", "autoMergeRequest": armed},
+        {"number": 7, "title": "docs: seven", "baseRefName": train.MAIN, "autoMergeRequest": armed},
+    ]
+    refusal = train.armed_refusal(prs)
+    assert refusal is not None
+    assert refusal == (
+        "auto-merge is on for #5 (feat: five), #7 (docs: seven): GitHub would merge it beside this train's "
+        "merges, on a base neither tested; let it merge or turn it off (`gh pr merge <number> --disable-auto`), "
+        "then start the train; this one touched no PR, branch or checkout"
+    )
+    assert train.armed_refusal(prs[1:3]) is None
+
+
+def test_a_cleanup_interrupted_names_every_merge_it_didnt_turn_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl-C (or a second SIGTERM) during the turn-offs ends them; the
+    merges left armed are named, the interrupted one too."""
+    gh = FakeGitHub(monkeypatch)
+    for number in (7, 8):
+        gh.open_pr(number, f"feat/{number}", auto_merge=True)
+    monkeypatch.setattr(train, "_armed", {8, 7})
+
+    def interrupt(gh: FakeGitHub, number: int) -> None:
+        raise KeyboardInterrupt
+
+    gh.on_disarm = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        train.disarm_left()
+    assert gh.said == [
+        (
+            "WARNING: auto-merge may still be on for #7, #8: the train ended before turning it off; turn each off "
+            "with `gh pr merge <number> --disable-auto`, or the next train refuses to start"
+        )
+    ]
+
+
+def test_a_cleanup_turns_off_each_armed_merge_and_forgets_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    for number in (7, 8):
+        gh.open_pr(number, f"feat/{number}", auto_merge=True)
+    monkeypatch.setattr(train, "_armed", {8, 7})
+    train.disarm_left()
+    assert gh.said == ["#7: auto-merge turned off", "#8: auto-merge turned off"]
+    assert train._armed == set()
+
+
+# A train in a process of its own: it holds the train lock while landing, and
+# its landing starts a long-lived child process (as a gate or gh's event
+# listener would), prints the child's pid, and sleeps.
+HOLDER = """
+import subprocess, sys, time
+from pathlib import Path
+from merge_train import train
+train.TRAIN_LOCK, train.TRAIN_LOG = Path(sys.argv[1]), Path(sys.argv[2])
+def land(name, ask, fixes_main=False):
+    print(subprocess.Popen(("sleep", "60")).pid, flush=True)
+    time.sleep(60)
+train.land = land
+train.open_prs = lambda: []
+sys.exit(train.main(["q-a"]))
+"""
+
+
+@pytest.mark.parametrize("signal_", [signal.SIGKILL, signal.SIGTERM])
+def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
+    signal_: signal.Signals,
+    train_lock: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The lock goes with the holder's process, so a train killed with no
+    chance to clean up (SIGKILL) never blocks the next one, nor does one
+    ended by SIGTERM, even while a child it started lives on; the next
+    train's holder line replaces the dead one's."""
+    env = {**os.environ, "PYTHONPATH": str(Path(train.__file__).resolve().parent.parent)}
+    holder = subprocess.Popen(
+        (sys.executable, "-c", HOLDER, str(train_lock), str(tmp_path / "train.log")),
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    child = None
+    try:
+        assert holder.stdout is not None
+        child = int(holder.stdout.readline())
+        holder.send_signal(signal_)
+        holder.wait(10)
+        landed: list[str] = []
+        third: list[int] = []
+        FakeGitHub(monkeypatch)
+
+        def land(name: str, ask: bool, fixes_main: bool = False) -> None:
+            landed.append(name)
+            if name == "q-b":
+                third.append(train.main(["q-c"]))
+
+        monkeypatch.setattr(train, "land", land)
+        assert train.main(["q-b"]) == 0
+        assert (landed, third) == (["q-b"], [3])
+        (refusal,) = capsys.readouterr().err.splitlines()
+        assert refusal.startswith("train: STOP: another train holds state/train.lock: "), refusal
+        assert f"merge-train run q-b (pid {os.getpid()}, since " in refusal
+        assert f"pid {holder.pid}" not in refusal
+    finally:
+        holder.kill()
+        holder.wait(10)
+        if child is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)
 
 
 class Lanes(unittest.TestCase):

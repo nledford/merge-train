@@ -177,6 +177,12 @@ class FakeGitHub:
         self.on_dispatch: Callable[[FakeGitHub, dict], None] = lambda gh, run: None
         self.on_read: Callable[[FakeGitHub, int], None] = lambda gh, number: None
         self.tamper: set[int] = set()  # PRs whose merge GitHub lands with an extra change
+        self.disarm_fails: set[int] = set()  # PRs whose `gh pr merge --disable-auto` GitHub refuses
+        self.on_disarm: Callable[[FakeGitHub, int], None] = lambda gh, number: None  # at each turn-off
+        # PRs whose `gh pr merge --auto` arms the merge, then fails: "timeout"
+        # (no answer in time) or "error" (a non-zero exit); "refused" arms nothing
+        self.arm_fails: dict[int, str] = {}
+        self.unreadable: set[int] = set()  # PRs whose `gh pr view <number>` fails
         # PRs whose REST merge gives no answer: (reads of the PR until it
         # settles, then "MERGED" or "CLOSED"; None: it never settles)
         self.unanswered: dict[int, tuple[int, str | None]] = {}
@@ -203,6 +209,7 @@ class FakeGitHub:
         monkeypatch.setattr(train, "say", self.said.append)
         monkeypatch.setattr(train, "_required", None)
         monkeypatch.setattr(train, "_reruns", {})
+        monkeypatch.setattr(train, "_armed", set())
         monkeypatch.setattr(train, "_said", set())
         monkeypatch.setattr(train, "watched_at", float("-inf"))
         if state is None:
@@ -243,6 +250,9 @@ class FakeGitHub:
             "baseRefName": pr.base,
             "headRefName": pr.branch,
             "labels": self.labels(pr),
+            "autoMergeRequest": {"enabledAt": "2026-12-18T09:00:00Z", "mergeMethod": "SQUASH"}
+            if pr.auto_merge
+            else None,
         }
 
     def pr_state(self, pr: FakePR) -> dict:
@@ -547,6 +557,11 @@ class FakeGitHub:
                         ("gh",), 1, "", f"could not find any workflows named {workflow_file}"
                     )
                 return self.dispatch(self.flag(rest, "--ref") or "")
+            case ("pr", "view", number, *_) if number.isdigit():
+                pr = self.prs.get(int(number))
+                if pr is None or pr.number in self.unreadable:
+                    return None
+                return {"number": pr.number, "state": pr.state, "autoMergeRequest": self.listed(pr)["autoMergeRequest"]}
             case ("pr", "view", branch, *_):
                 pr = next((p for p in self.prs.values() if p.branch == branch), None)
                 return None if pr is None else {"number": pr.number, "state": pr.state, "labels": self.labels(pr)}
@@ -564,12 +579,22 @@ class FakeGitHub:
                 self.prs[int(number)].draft = False
                 return ""
             case ("pr", "merge", number, "--auto", "--squash"):
-                if self.prs[int(number)].draft:
+                pr = self.prs[int(number)]
+                if pr.draft:
                     return subprocess.CompletedProcess(("gh",), 1, "", "Pull request is in draft state")
-                self.prs[int(number)].auto_merge = True
+                fails = self.arm_fails.get(pr.number)
+                pr.auto_merge = fails != "refused"
+                if fails == "timeout":
+                    raise subprocess.TimeoutExpired(("gh", "pr", "merge"), train.GH_TIMEOUT_S)
+                if fails is not None:
+                    return subprocess.CompletedProcess(("gh",), 1, "", "HTTP 502: Bad Gateway")
                 return ""
             case ("pr", "merge", number, "--disable-auto"):
-                self.prs[int(number)].auto_merge = False
+                pr = self.prs[int(number)]
+                self.on_disarm(self, pr.number)
+                if pr.number in self.disarm_fails or not pr.auto_merge or pr.state != "OPEN":
+                    return subprocess.CompletedProcess(("gh",), 1, "", "GraphQL: Something went wrong")
+                pr.auto_merge = False
                 return ""
             case ("pr", "edit", number, *rest) if "--remove-label" in rest:
                 self.prs[int(number)].labels.remove(self.flag(rest, "--remove-label") or "")

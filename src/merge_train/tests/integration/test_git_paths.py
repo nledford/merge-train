@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import signal
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from train_fakes import FakeGitHub
+from train_fakes import FakeGitHub, FakePR, passed_checks
 
 from merge_train import train
 from merge_train.train import GitHubBatch, Member, Receipt, Stop, land, land_batch
+
+DISARM = ("gh", "pr", "merge", "7", "--disable-auto")
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -44,6 +49,8 @@ class World:
             "WORKTREES": self.root / ".worktrees",
             "SCRATCH": state,
             "HEAVY_LOCK": state / "heavy.lock",
+            "TRAIN_LOCK": state / "train.lock",
+            "TRAIN_LOG": state / "train.log",
             "BUNDLES": base / "bundles",
             "BATCH_WT": self.root / ".worktrees" / "train-batch",
             "OPTIONAL_FAILURES": state / "main-optional-failures.log",
@@ -109,6 +116,7 @@ def test_a_pr_behind_main_is_rebased_pushed_merged_and_checked_against_mains_tre
     assert "#7 merged; main holds the tested tree" in "\n".join(world.gh.said)
     ready, auto = ("gh", "pr", "ready", "7"), ("gh", "pr", "merge", "7", "--auto", "--squash")
     assert world.gh.calls.index(ready) < world.gh.calls.index(auto)
+    assert DISARM not in world.gh.calls
     assert not wt.exists()
     assert (world.base / "bundles" / "feat_a.bundle").is_file()
     assert "feat/a" not in git(world.origin, "branch", "--format=%(refname:short)").split()
@@ -190,6 +198,191 @@ def test_a_rebase_onto_main_keeps_git_quiet_and_unattended(world: World, monkeyp
     assert seen and all(k.get("capture_output") is True and k.get("check") is False for k in seen)
 
 
+# --- a merge the train armed and left ------------------------------------------
+
+
+def after_arming(world: World, act: Callable[[FakeGitHub, FakePR], None]) -> None:
+    """`act` at each read of #7 once its auto-merge is on: the train's wait."""
+
+    def read(gh: FakeGitHub, number: int) -> None:
+        if number == 7 and gh.prs[7].auto_merge:
+            act(gh, gh.prs[7])
+
+    world.gh.on_read = read
+
+
+def fail_a_required_check(gh: FakeGitHub, pr: FakePR) -> None:
+    pr.checks = [{**c, "conclusion": "FAILURE"} if c["name"] == CHECK else c for c in passed_checks(7)]
+
+
+def pending_checks() -> list[dict]:
+    return [{**c, "conclusion": None} if c["name"] == CHECK else c for c in passed_checks(7)]
+
+
+def close(gh: FakeGitHub, pr: FakePR) -> None:
+    """GitHub turns a PR's auto-merge off as it closes it."""
+    pr.state, pr.auto_merge = "CLOSED", False
+
+
+def request_changes(gh: FakeGitHub, pr: FakePR) -> None:
+    """While a required check still runs, so GitHub hasn't merged it yet."""
+    pr.checks = pending_checks()
+    commit = {"oid": gh.head(pr)}
+    for who in ("alice", "bob"):
+        pr.reviews.append(
+            {"id": who, "author": {"login": who}, "state": "CHANGES_REQUESTED", "body": "", "commit": commit}
+        )
+
+
+def fail_to_read(gh: FakeGitHub, pr: FakePR) -> None:
+    raise RuntimeError("the fake network went away")
+
+
+def interrupt(gh: FakeGitHub, pr: FakePR) -> None:
+    raise KeyboardInterrupt
+
+
+CHECK = min(train.REQUIRED_FALLBACK)
+
+
+def stopped_with(world: World, text: str) -> bool:
+    return f"STOP: {text}" in "\n".join(world.gh.said)
+
+
+def disarmed(world: World) -> bool:
+    return world.gh.calls.count(DISARM) == 1 and not world.gh.prs[7].auto_merge
+
+
+@pytest.mark.parametrize(
+    ("act", "stop", "said"),
+    [
+        (fail_a_required_check, "#7: failed checks", "#7: auto-merge turned off"),
+        (close, "#7: closed without merging", None),
+        (request_changes, "#7: review findings from alice, bob on the tested head", "#7: auto-merge turned off"),
+    ],
+)
+def test_a_train_that_stops_in_its_merge_wait_turns_off_the_auto_merge_it_armed(
+    world: World, act: Callable[[FakeGitHub, FakePR], None], stop: str, said: str | None
+) -> None:
+    """An armed merge outlives the train: left on, it would land beside the
+    next train's merges, on a base neither tested. A closed PR's is already
+    off, and the train says nothing of it."""
+    world.pr(7, "a", "a.txt", "A\n")
+    after_arming(world, act)
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, stop), world.gh.said
+    assert disarmed(world)
+    assert [line for line in world.gh.said if "auto-merge" in line and "on at" not in line] == ([said] if said else [])
+
+
+@pytest.mark.parametrize(("act", "error"), [(fail_to_read, RuntimeError), (interrupt, KeyboardInterrupt)])
+def test_a_train_that_raises_in_its_merge_wait_turns_off_the_auto_merge_it_armed(
+    world: World, act: Callable[[FakeGitHub, FakePR], None], error: type[BaseException]
+) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    after_arming(world, act)
+    with pytest.raises(error):
+        train.main(["a"])
+    assert disarmed(world)
+
+
+def test_a_train_whose_merge_wait_runs_out_turns_off_the_auto_merge_it_armed(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.prs[7].checks = pending_checks()
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, "#7: not merged after 2 h")
+    assert disarmed(world)
+
+
+def test_a_train_that_stops_after_a_merge_leaves_the_merged_pr_alone(world: World) -> None:
+    """Only a merge the train armed and hasn't seen land is turned off."""
+    world.pr(7, "a", "a.txt", "A\n")
+    assert train.main(["a", "missing"]) == 1
+    assert stopped_with(world, "missing: no worktree")
+    assert world.gh.prs[7].state == "MERGED"
+    assert DISARM not in world.gh.calls
+
+
+def test_a_train_ended_by_sigterm_turns_off_the_auto_merge_it_armed(world: World) -> None:
+    """SIGTERM (a supervisor's stop, `kill`) raises in the train, so its
+    cleanup runs; after the train, the handler before it is back."""
+
+    def no_handler(signum: int, frame: object) -> None:
+        raise AssertionError("the train installed no SIGTERM handler")
+
+    world.pr(7, "a", "a.txt", "A\n")
+    after_arming(world, lambda gh, pr: os.kill(os.getpid(), signal.SIGTERM))
+    before = signal.signal(signal.SIGTERM, no_handler)
+    try:
+        with pytest.raises(SystemExit) as ended:
+            train.main(["a"])
+        assert signal.getsignal(signal.SIGTERM) is no_handler
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert ended.value.code == 128 + signal.SIGTERM
+    assert disarmed(world)
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "still"), [(False, "is still on"), (True, "may still be on")], ids=["read", "unread"]
+)
+def test_a_disarm_github_refuses_is_said_loudly_and_the_stop_still_stands(
+    world: World, unreadable: bool, still: str
+) -> None:
+    """The train reads the PR again before it warns; a PR it can't read may
+    still be armed."""
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.disarm_fails.add(7)
+    if unreadable:
+        world.gh.unreadable.add(7)
+    after_arming(world, fail_a_required_check)
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, "#7: failed checks")
+    assert world.gh.calls.count(DISARM) == 1
+    assert world.gh.prs[7].auto_merge
+    assert "#7: auto-merge turned off" not in world.gh.said
+    (warning,) = [line for line in world.gh.said if line.startswith("WARNING")]
+    assert warning == (
+        f"WARNING: #7's auto-merge {still}: `gh pr merge` failed: GraphQL: Something went wrong; "
+        "turn it off with `gh pr merge 7 --disable-auto`, or the next train refuses to start"
+    )
+
+
+def test_a_pr_that_merges_as_the_train_stops_gets_no_warning(world: World) -> None:
+    """The stop races GitHub's merge: the turn-off fails on a merged PR,
+    whose auto-merge is gone with it."""
+
+    def merge_now(gh: FakeGitHub, number: int) -> None:
+        gh.prs[number].state, gh.prs[number].auto_merge = "MERGED", False
+
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.on_disarm = merge_now
+    after_arming(world, fail_a_required_check)
+    assert train.main(["a"]) == 1
+    assert world.gh.calls.count(DISARM) == 1
+    assert not any(line.startswith("WARNING") or "auto-merge turned off" in line for line in world.gh.said)
+
+
+@pytest.mark.parametrize("fails", ["timeout", "error"])
+def test_a_merge_armed_by_a_call_that_then_fails_is_turned_off(world: World, fails: str) -> None:
+    """GitHub armed the merge, and the train's call still failed: no answer
+    in time, or a non-zero exit."""
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = fails
+    assert train.main(["a"]) == 1
+    assert disarmed(world)
+    assert "#7: auto-merge turned off" in world.gh.said
+
+
+def test_turning_off_a_merge_github_never_armed_is_harmless(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "refused"
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, "`gh pr merge` failed: HTTP 502: Bad Gateway")
+    assert not world.gh.prs[7].auto_merge
+    assert not any(line.startswith("WARNING") or "auto-merge turned off" in line for line in world.gh.said)
+
+
 def test_a_prs_worktree_is_found_when_the_root_is_reached_through_a_symlink(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -230,7 +423,7 @@ def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(
     world.pr(3, "c", "f.txt", "three\n", draft=False)
     world.gh.push_to("main", "f.txt", "main's\n", "main changes f.txt")
     base = world.main()
-    train.run_batch([3, 1, 2], dry_run=True)
+    train.run_batch([3, 1, 2], dry_run=True, argv=["--batch", "--dry-run", "3", "1", "2"])
     (path,) = (state / "receipts").iterdir()
     data = json.loads(path.read_text())
     assert [(row["pr"], row["batch"], row["why"]) for row in data["comparison"]["prs"]] == [
@@ -250,7 +443,7 @@ def test_a_batch_that_stops_says_so_in_its_receipt(world: World, monkeypatch: py
     world.pr(1, "a", "a.txt", "A\n", draft=False)
     world.pr(2, "b", "b.txt", "B\n", draft=False)
     with pytest.raises(Stop) as stopped:
-        train.run_batch([1, 2], dry_run=True)
+        train.run_batch([1, 2], dry_run=True, argv=["--batch", "--dry-run", "1", "2"])
     (path,) = (state / "receipts").iterdir()
     data = json.loads(path.read_text())
     assert (data["outcome"], data["stop"]) == ("stopped", str(stopped.value))
@@ -272,11 +465,34 @@ def test_a_batch_interrupted_after_its_run_still_records_the_runs_cost(
 
     world.gh.on_dispatch = lambda gh, run: setattr(gh, "on_read", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        train.run_batch([1, 2], dry_run=False)
+        train.run_batch([1, 2], dry_run=False, argv=["--batch", "1", "2"])
     (path,) = (state / "receipts").iterdir()
     attempt = json.loads(path.read_text())["attempts"][0]
     assert (attempt["run_id"], attempt["runner_seconds_complete"]) == (100, True)
     assert attempt["runner_seconds"] is not None
+
+
+def test_a_second_train_started_during_a_batchs_ci_run_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch holds the train lock through its landing, CI wait included,
+    not only through its preflight."""
+    monkeypatch.setattr(train, "RECEIPTS", world.base / "state" / "receipts")
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.pr(3, "c", "c.txt", "C\n", draft=False)
+    second: list[int] = []
+
+    def start_a_second_train(gh: FakeGitHub, run: dict) -> None:
+        if not second:
+            second.append(train.main(["c"]))
+
+    world.gh.on_dispatch = start_a_second_train
+    base = world.main()
+    assert train.main(["--batch", "1", "2"]) == 0
+    assert second == [3]
+    assert world.log(base) == ["feat: change b.txt (#2)", "feat: change a.txt (#1)"]
+    assert world.gh.prs[3].state == "OPEN"
 
 
 def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(world: World) -> None:

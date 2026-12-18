@@ -18,7 +18,24 @@ it is the fix for main's red; the PRs after it wait on main as usual.
 
 Every progress line starts "train: " (the agent's notify filter); a line
 starting "train: STOP" means it stopped and the rest of the list didn't run.
-Exit 0 when every PR merged, 1 on a stop, 2 on bad arguments.
+Exit 0 when every PR merged, 1 on a stop, 2 on bad arguments, 3 when another
+train holds the train lock or an open PR has auto-merge on.
+
+One train at a time (2026-12-18: a second train rebased and merged #2454
+while the first had #2449's merge armed): every train, a batch and a dry run
+too, holds state/train.lock from its start to its end, CI waits included. A
+second train refuses before it touches any PR, branch or checkout, naming
+the holder's command, pid and start time on stderr (not in the train log,
+which is the running train's). The lock is an flock, so a train killed
+without cleanup leaves it free.
+
+A merge a train armed outlives the train, so a train that leaves its wait
+without a merge (a stop, an error, Ctrl-C, SIGTERM) turns off the auto-merge
+it armed, and says so loudly if GitHub refuses; and a train, once it holds
+the lock, refuses with exit 3 while any open PR into the base branch has
+auto-merge on (a train killed with SIGKILL, or a person, armed it), naming
+each one. A PR armed into another base (a release branch) merges there by
+design and doesn't count.
 
 Guards, each from an incident on 2026-12-06:
 - The PR number comes from the branch, never typed (#2073 passed as 2070).
@@ -82,6 +99,8 @@ import json
 import os
 import re
 import selectors
+import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -114,6 +133,7 @@ RATE_LIMIT_RETRIES = 2
 HEAVY_LOCK = SCRATCH / "heavy.lock"
 GH_TIMEOUT_S: float = 120
 TRAIN_LOG = SCRATCH / "state" / "train.log"
+TRAIN_LOCK = SCRATCH / "state" / "train.lock"
 CODERABBIT = CONFIG.coderabbit
 # CodeRabbit's summary comment names the commit it last assessed, and says when
 # that review left nothing actionable (#2072's summary, 2026-12-06).
@@ -144,6 +164,13 @@ class MergeUnknown(Stop):
 class NoAnswer(Stop):
     """A gh call gave no answer within `GH_TIMEOUT_S`; GitHub may still have
     acted on it."""
+
+
+class Busy(Exception):
+    """This train may not start: another holds `TRAIN_LOCK`, or an open PR's
+    merge is armed (`armed_refusal`). Not a `Stop`: it touched no PR, branch
+    or checkout, it exits with its own code, and it says so on stderr alone
+    (`refuse`), since the train log is the running train's."""
 
 
 def say(text: str) -> None:
@@ -369,6 +396,96 @@ def heavy_lock(who: str, tell=None):
             f.truncate()
             f.flush()
             fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def armed_refusal(prs: list[dict]) -> str | None:
+    """Why no train may start beside these open PRs: one into the base branch
+    has auto-merge on. A merge a train armed outlives it (a train killed with
+    SIGKILL can't turn it off), and GitHub would make it beside this train's
+    merges, on a base neither tested. A PR into another base (a release
+    branch) merges there by arming, by design, and never lands beside the
+    train's merges. None when no such PR is armed."""
+    armed = [
+        f"#{pr.get('number')} ({pr.get('title')})"
+        for pr in prs
+        if pr.get("autoMergeRequest") and pr.get("baseRefName") == MAIN
+    ]
+    if not armed:
+        return None
+    return (
+        f"auto-merge is on for {', '.join(armed)}: GitHub would merge it beside this train's merges, "
+        "on a base neither tested; let it merge or turn it off (`gh pr merge <number> --disable-auto`), "
+        f"then start the train; {UNTOUCHED}"
+    )
+
+
+# What a refused train did: it may have made the state dir and the lock file.
+UNTOUCHED = "this one touched no PR, branch or checkout"
+
+
+def refuse(busy: Busy) -> None:
+    """A refused train's one line, on stderr alone: `say` would append it to
+    the train log, where a watcher of the running train would read "train:
+    STOP" while that train runs on. stderr is line-buffered, so the line
+    needs no flush."""
+    print(f"train: STOP: {busy}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def train_lock(argv: list[str]):
+    """One train at a time, single or batch, a dry run too: held from before
+    the first read to the train's end, through every wait for CI. A second
+    train raises `Busy` at once, naming the holder from the line the holder
+    wrote. The lock is an flock, which goes with the process that holds it:
+    a train killed without cleanup (SIGKILL, a crash) never leaves it held,
+    and the next holder overwrites the dead one's line. The child processes
+    a train starts don't inherit it (Python opens files non-inheritable).
+
+    Holding it, the train raises `Busy` too while an open PR has auto-merge
+    on (`armed_refusal`). While it is held, SIGTERM raises SystemExit, so a
+    train stopped that way still turns off the auto-merge it armed."""
+    before = signal.signal(signal.SIGTERM, terminated)
+    try:
+        with locked(argv):
+            refusal = armed_refusal(read_retrying("the open PRs", open_prs))
+            if refusal:
+                raise Busy(refusal)
+            try:
+                yield
+            finally:
+                disarm_left()
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def terminated(signum: int, frame: object) -> None:
+    """SIGTERM as an exception, as SIGINT's KeyboardInterrupt is, so the
+    train's cleanup runs on the way out."""
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def locked(argv: list[str]):
+    """`TRAIN_LOCK`, taken with the holder's line written, or `Busy`."""
+    TRAIN_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with TRAIN_LOCK.open("a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            f.seek(0)
+            holder = f.read().strip()
+            if not holder:
+                # Taken, its line not yet written: a holder's first moment.
+                raise Busy(
+                    "another train holds state/train.lock (it hasn't said who it is yet); " + UNTOUCHED
+                ) from None
+            raise Busy(f"another train holds state/train.lock: {holder}; {UNTOUCHED}") from None
+        f.seek(0)
+        f.truncate()
+        started = datetime.now().astimezone().isoformat(timespec="seconds")
+        f.write(f"merge-train run {shlex.join(argv)} (pid {os.getpid()}, since {started})")
+        f.flush()
+        yield
 
 
 # What CI runs on a docs-only change, step for step.
@@ -885,7 +1002,7 @@ def required_checks(repo: dict) -> set[str]:
 # --- the train ----------------------------------------------------------------
 
 
-OPEN_PRS_FIELDS = "number,title,body,isDraft,baseRefName,headRefName,labels"
+OPEN_PRS_FIELDS = "number,title,body,isDraft,baseRefName,headRefName,labels,autoMergeRequest"
 
 
 def open_prs() -> list[dict] | None:
@@ -1052,6 +1169,10 @@ class Reruns:
 
 _reruns: dict[int, Reruns] = {}  # run id → the train's reruns of it
 _said: set[tuple[str, str]] = set()  # (commit, line) already said
+# PRs whose auto-merge this train turned on and hasn't seen merge: `train_lock`
+# turns each off on the train's way out (`disarm_left`), since an armed merge
+# outlives the train.
+_armed: set[int] = set()
 
 
 def say_once(sha: str, text: str) -> None:
@@ -1298,6 +1419,10 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
         view = pr_state(pr)
         if view is not None and coderabbit_verdict(view, tested) is Review.FINDINGS:
             raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    # Recorded before the call: GitHub may arm the merge and the call still
+    # fail (no answer in time, a non-zero exit, an interrupt). Turning off a
+    # merge that was never armed is harmless (`disarm`).
+    _armed.add(pr)
     try:
         auto = subprocess.run(
             ("gh", "pr", "merge", str(pr), "--auto", "--squash"),
@@ -1348,10 +1473,8 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                 if verdict is Wait.CHECK_FAILED:
                     raise Stop(f"#{pr}: failed checks: {', '.join(failed_checks(view))}")
                 if verdict is Wait.REVIEW_FINDINGS:
-                    run("gh", "pr", "merge", str(pr), "--disable-auto", check=False)
                     raise Stop(
-                        f"#{pr}: review findings from {', '.join(review_findings(view, tested))} "
-                        "on the tested head; auto-merge turned off"
+                        f"#{pr}: review findings from {', '.join(review_findings(view, tested))} on the tested head"
                     )
                 if verdict is not Wait.KEEP_WAITING:
                     raise Stop(f"#{pr}: {verdict.value}")
@@ -1361,6 +1484,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
             events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
 
     merged = (pr_state(pr) or {}).get("mergeCommit") or {}
+    _armed.discard(pr)  # merged: nothing left armed to turn off
     run("git", "fetch", "-q", "origin", cwd=wt)
     same = (
         subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
@@ -1369,6 +1493,47 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
         raise Stop(f"#{pr} merged, but main's tree differs from the tested one; check before the next")
     say(f"#{pr} merged; main holds the tested tree")
     clean_up(wt, branch, pr)
+
+
+def disarm_left() -> None:
+    """Turns off every auto-merge the train armed and hasn't seen merge: its
+    way out of a merge wait other than a merge (a stop, an error, Ctrl-C,
+    SIGTERM). Each PR is forgotten once its own turn-off is done, so an
+    interrupt during them (a second Ctrl-C or SIGTERM) leaves the rest to
+    name."""
+    try:
+        for pr in sorted(_armed):
+            disarm(pr)
+            _armed.discard(pr)
+    finally:
+        if _armed:
+            say(
+                f"WARNING: auto-merge may still be on for {', '.join(f'#{n}' for n in sorted(_armed))}: "
+                "the train ended before turning it off; turn each off with "
+                "`gh pr merge <number> --disable-auto`, or the next train refuses to start"
+            )
+
+
+def disarm(pr: int) -> None:
+    """Turns off the auto-merge the train armed on `pr` and is leaving
+    without a merge. A turn-off GitHub refuses is said loudly; the stop that
+    brought the train here still stands, and the next train refuses to start
+    while the merge is armed. A turn-off fails, too, where nothing is armed
+    any more: GitHub merged or closed the PR as the train stopped, or the
+    call that armed it failed first; the PR, read again, says which."""
+    try:
+        run("gh", "pr", "merge", str(pr), "--disable-auto")
+    except Stop as failed:
+        view = gh_json("pr", "view", str(pr), "--json", "autoMergeRequest")
+        if isinstance(view, dict) and not view.get("autoMergeRequest"):
+            return
+        still = "is still on" if isinstance(view, dict) else "may still be on"
+        say(
+            f"WARNING: #{pr}'s auto-merge {still}: {failed}; turn it off with "
+            f"`gh pr merge {pr} --disable-auto`, or the next train refuses to start"
+        )
+        return
+    say(f"#{pr}: auto-merge turned off")
 
 
 def clean_up(wt: Path, branch: str, pr: int) -> None:
@@ -1480,7 +1645,6 @@ PR_RUNS_LISTED = 20  # a PR head's pull_request runs read for its cost; that man
 READ_DEADLINE_S = 15 * 60
 READ_RETRY_S = 30
 BATCH_WT = WORKTREES / "train-batch"
-BATCH_LOCK = SCRATCH / "state" / "batch.lock"
 RECEIPTS = SCRATCH / "state" / "receipts"
 BEHAVIOR = CONFIG.behavior_label
 RED_FIRST = CONFIG.red_first_check
@@ -2614,25 +2778,11 @@ class GitHubBatch:
             git("worktree", "remove", "--force", str(BATCH_WT), check=False)
 
 
-@contextlib.contextmanager
-def batch_lock():
-    """One batch at a time (a full run is 23 jobs on a pool of 20)."""
-    BATCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with BATCH_LOCK.open("a+") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Stop("another batch holds state/batch.lock") from None
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
-
-
-def run_batch(numbers: list[int], dry_run: bool) -> None:
+def run_batch(numbers: list[int], dry_run: bool, argv: list[str]) -> None:
     """`--batch`: preflight, preconditions, the pairwise conflict check, then
-    `land_batch` with a receipt."""
-    with batch_lock():
+    `land_batch` with a receipt, all under the train lock (`argv` names the
+    command in its holder line)."""
+    with train_lock(argv):
         problems = preflight_problems(
             read_retrying("main's rules", lambda: gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
         )
@@ -2731,7 +2881,10 @@ def main(argv: list[str]) -> int:
             print(__doc__, file=sys.stderr)
             return 2
         try:
-            run_batch(numbers, dry_run)
+            run_batch(numbers, dry_run, argv)
+        except Busy as busy:
+            refuse(busy)
+            return 3
         except Stop as stop:
             say(f"STOP: {stop}")
             return 1
@@ -2743,8 +2896,12 @@ def main(argv: list[str]) -> int:
         return 2
     names, ask, fixes_main = parsed
     try:
-        for index, name in enumerate(names):
-            land(name, ask, fixes_main and index == 0)
+        with train_lock(argv):
+            for index, name in enumerate(names):
+                land(name, ask, fixes_main and index == 0)
+    except Busy as busy:
+        refuse(busy)
+        return 3
     except Stop as stop:
         say(f"STOP: {stop}")
         return 1
