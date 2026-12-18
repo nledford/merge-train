@@ -1419,6 +1419,10 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
         view = pr_state(pr)
         if view is not None and coderabbit_verdict(view, tested) is Review.FINDINGS:
             raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    # Recorded before the call: GitHub may arm the merge and the call still
+    # fail (no answer in time, a non-zero exit, an interrupt). Turning off a
+    # merge that was never armed is harmless (`disarm`).
+    _armed.add(pr)
     try:
         auto = subprocess.run(
             ("gh", "pr", "merge", str(pr), "--auto", "--squash"),
@@ -1437,7 +1441,6 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     if by_hand:
         say(f"#{pr} ready at {tested[:9]}; GitHub counts it in a stack, so it merges by hand once its checks pass")
     else:
-        _armed.add(pr)
         say(f"#{pr} ready, auto-merge on at {tested[:9]}")
     asked = False
 
@@ -1495,23 +1498,38 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
 def disarm_left() -> None:
     """Turns off every auto-merge the train armed and hasn't seen merge: its
     way out of a merge wait other than a merge (a stop, an error, Ctrl-C,
-    SIGTERM)."""
-    armed = sorted(_armed)
-    _armed.clear()
-    for pr in armed:
-        disarm(pr)
+    SIGTERM). Each PR is forgotten once its own turn-off is done, so an
+    interrupt during them (a second Ctrl-C or SIGTERM) leaves the rest to
+    name."""
+    try:
+        for pr in sorted(_armed):
+            disarm(pr)
+            _armed.discard(pr)
+    finally:
+        if _armed:
+            say(
+                f"WARNING: auto-merge may still be on for {', '.join(f'#{n}' for n in sorted(_armed))}: "
+                "the train ended before turning it off; turn each off with "
+                "`gh pr merge <number> --disable-auto`, or the next train refuses to start"
+            )
 
 
 def disarm(pr: int) -> None:
     """Turns off the auto-merge the train armed on `pr` and is leaving
     without a merge. A turn-off GitHub refuses is said loudly; the stop that
     brought the train here still stands, and the next train refuses to start
-    while the merge is armed."""
+    while the merge is armed. A turn-off fails, too, where nothing is armed
+    any more: GitHub merged or closed the PR as the train stopped, or the
+    call that armed it failed first; the PR, read again, says which."""
     try:
         run("gh", "pr", "merge", str(pr), "--disable-auto")
     except Stop as failed:
+        view = gh_json("pr", "view", str(pr), "--json", "autoMergeRequest")
+        if isinstance(view, dict) and not view.get("autoMergeRequest"):
+            return
+        still = "is still on" if isinstance(view, dict) else "may still be on"
         say(
-            f"WARNING: #{pr}'s auto-merge is still on: {failed}; turn it off with "
+            f"WARNING: #{pr}'s auto-merge {still}: {failed}; turn it off with "
             f"`gh pr merge {pr} --disable-auto`, or the next train refuses to start"
         )
         return
