@@ -19,7 +19,7 @@ root = "/path/to/your-project"
 # Where the worktrees live, one per pull request; relative to root.
 worktrees = ".worktrees"
 # The train's state: heavy.lock, state/ (train.log, seen-reviews.json,
-# batch.lock, receipts/), verify/, bundles/ and gate logs. Relative to root;
+# train.lock, receipts/), verify/, bundles/ and gate logs. Relative to root;
 # default <worktrees>/merge-train. $TRAIN_STATE_DIR overrides it.
 state_dir = ".worktrees/merge-train"
 

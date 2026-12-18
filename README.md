@@ -38,7 +38,7 @@ required = ["Lint", "Tests", "Pull request title"]
 quick = ["just", "verify"]
 ```
 
-The file is checked once at start: an unknown key, a wrong type or a check named outside `[ci] required` stops it with the file and the key. `$TRAIN_STATE_DIR` overrides `[paths] state_dir`, which holds `heavy.lock`, `state/` (the train log, `seen-reviews.json`, `batch.lock`, `receipts/`, `coderabbit.lock`), `verify/`, `bundles/` and the gate's logs.
+The file is checked once at start: an unknown key, a wrong type or a check named outside `[ci] required` stops it with the file and the key. `$TRAIN_STATE_DIR` overrides `[paths] state_dir`, which holds `heavy.lock`, `state/` (the train log, `seen-reviews.json`, `train.lock`, `receipts/`, `coderabbit.lock`), `verify/`, `bundles/` and the gate's logs.
 
 ## Commands
 
@@ -54,6 +54,8 @@ The file is checked once at start: an unknown key, a wrong type or a check named
 |`merge-train second-review WORKTREE BASE CONTEXT [MODEL] [CAP]`|A second adversarial review by another model, through `omp`|
 
 The receipt's `comparison` has one row per PR, in the order asked for: what the serial train does (`land-singly`) and the runner time of the PR's own pull-request CI runs on its head (`serial_runner_seconds`), against the batch's plan (`batch`, `merge-directly`, `land-singly`, or `pending` for a PR the train never reached) and `why` it lands outside the batch. A dry run records the same plan. Each attempt records its own combined tree's changed-path lanes; a dispatched attempt also records required versus non-gating checks and `runner_seconds`, the wall-clock time its jobs ran (not billed minutes), read once the run has ended, with its per-PR share. A runner time GitHub couldn't report is `null`, never 0, and `runner_seconds_complete: false` marks a figure that is a lower bound (a run or job still going, or more jobs or runs than one page). Keep one receipt per queue during the soak and compare the batch decisions with the serial train before removing `--dry-run`.
+
+One train runs at a time: every `merge-train run`, a batch and a dry run too, holds `state/train.lock` from its start to its end, CI waits included. A second one refuses before it reads or touches anything, names the running train's command, pid and start time, and exits 3. The lock goes with the holder's process, so a train that was killed or crashed never leaves it held. `open-pr` (which pushes only its own branch), `verify` and the reviews take no train lock: none of them rebases a PR, arms a merge or merges, so they run beside a train.
 
 Every progress line starts with the command's name (`train: `); `train: STOP` means it stopped and the rest didn't run. `python -m merge_train …` works the same way.
 

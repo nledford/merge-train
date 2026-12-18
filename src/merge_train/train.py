@@ -18,7 +18,15 @@ it is the fix for main's red; the PRs after it wait on main as usual.
 
 Every progress line starts "train: " (the agent's notify filter); a line
 starting "train: STOP" means it stopped and the rest of the list didn't run.
-Exit 0 when every PR merged, 1 on a stop, 2 on bad arguments.
+Exit 0 when every PR merged, 1 on a stop, 2 on bad arguments, 3 when another
+train holds the train lock.
+
+One train at a time (2026-12-18: a second train rebased and merged #2454
+while the first had #2449's merge armed): every train, a batch and a dry run
+too, holds state/train.lock from its start to its end, CI waits included. A
+second train refuses before it reads or touches anything, naming the
+holder's command, pid and start time. The lock is an flock, so a train
+killed without cleanup leaves it free.
 
 Guards, each from an incident on 2026-12-06:
 - The PR number comes from the branch, never typed (#2073 passed as 2070).
@@ -82,6 +90,7 @@ import json
 import os
 import re
 import selectors
+import shlex
 import subprocess
 import sys
 import time
@@ -145,6 +154,11 @@ class MergeUnknown(Stop):
 class NoAnswer(Stop):
     """A gh call gave no answer within `GH_TIMEOUT_S`; GitHub may still have
     acted on it."""
+
+
+class Busy(Exception):
+    """Another train holds `TRAIN_LOCK`; this one did nothing. Not a `Stop`:
+    no PR of this train was touched, and it exits with its own code."""
 
 
 def say(text: str) -> None:
@@ -370,6 +384,36 @@ def heavy_lock(who: str, tell=None):
             f.truncate()
             f.flush()
             fcntl.flock(f, fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def train_lock(argv: list[str]):
+    """One train at a time, single or batch, a dry run too: held from before
+    the first read to the train's end, through every wait for CI. A second
+    train raises `Busy` at once, naming the holder from the line the holder
+    wrote. The lock is an flock, which goes with the process that holds it:
+    a train killed without cleanup (SIGKILL, a crash) never leaves it held,
+    and the next holder overwrites the dead one's line. The child processes
+    a train starts don't inherit it (Python opens files non-inheritable)."""
+    TRAIN_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with TRAIN_LOCK.open("a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            f.seek(0)
+            holder = f.read().strip()
+            if not holder:
+                # Taken, its line not yet written: a holder's first moment.
+                raise Busy(
+                    "another train holds state/train.lock (it hasn't said who it is yet); this one did nothing"
+                ) from None
+            raise Busy(f"another train holds state/train.lock: {holder}; this one did nothing") from None
+        f.seek(0)
+        f.truncate()
+        started = datetime.now().astimezone().isoformat(timespec="seconds")
+        f.write(f"merge-train run {shlex.join(argv)} (pid {os.getpid()}, since {started})")
+        f.flush()
+        yield
 
 
 # What CI runs on a docs-only change, step for step.
@@ -1481,7 +1525,6 @@ PR_RUNS_LISTED = 20  # a PR head's pull_request runs read for its cost; that man
 READ_DEADLINE_S = 15 * 60
 READ_RETRY_S = 30
 BATCH_WT = WORKTREES / "train-batch"
-BATCH_LOCK = SCRATCH / "state" / "batch.lock"
 RECEIPTS = SCRATCH / "state" / "receipts"
 BEHAVIOR = CONFIG.behavior_label
 RED_FIRST = CONFIG.red_first_check
@@ -2615,25 +2658,11 @@ class GitHubBatch:
             git("worktree", "remove", "--force", str(BATCH_WT), check=False)
 
 
-@contextlib.contextmanager
-def batch_lock():
-    """One batch at a time (a full run is 23 jobs on a pool of 20)."""
-    BATCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with BATCH_LOCK.open("a+") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Stop("another batch holds state/batch.lock") from None
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
-
-
-def run_batch(numbers: list[int], dry_run: bool) -> None:
+def run_batch(numbers: list[int], dry_run: bool, argv: list[str]) -> None:
     """`--batch`: preflight, preconditions, the pairwise conflict check, then
-    `land_batch` with a receipt."""
-    with batch_lock():
+    `land_batch` with a receipt, all under the train lock (`argv` names the
+    command in its holder line)."""
+    with train_lock(argv):
         problems = preflight_problems(
             read_retrying("main's rules", lambda: gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
         )
@@ -2732,7 +2761,10 @@ def main(argv: list[str]) -> int:
             print(__doc__, file=sys.stderr)
             return 2
         try:
-            run_batch(numbers, dry_run)
+            run_batch(numbers, dry_run, argv)
+        except Busy as busy:
+            say(f"STOP: {busy}")
+            return 3
         except Stop as stop:
             say(f"STOP: {stop}")
             return 1
@@ -2744,8 +2776,12 @@ def main(argv: list[str]) -> int:
         return 2
     names, ask, fixes_main = parsed
     try:
-        for index, name in enumerate(names):
-            land(name, ask, fixes_main and index == 0)
+        with train_lock(argv):
+            for index, name in enumerate(names):
+                land(name, ask, fixes_main and index == 0)
+    except Busy as busy:
+        say(f"STOP: {busy}")
+        return 3
     except Stop as stop:
         say(f"STOP: {stop}")
         return 1

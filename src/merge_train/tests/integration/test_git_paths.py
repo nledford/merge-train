@@ -230,7 +230,7 @@ def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(
     world.pr(3, "c", "f.txt", "three\n", draft=False)
     world.gh.push_to("main", "f.txt", "main's\n", "main changes f.txt")
     base = world.main()
-    train.run_batch([3, 1, 2], dry_run=True)
+    train.run_batch([3, 1, 2], dry_run=True, argv=["--batch", "--dry-run", "3", "1", "2"])
     (path,) = (state / "receipts").iterdir()
     data = json.loads(path.read_text())
     assert [(row["pr"], row["batch"], row["why"]) for row in data["comparison"]["prs"]] == [
@@ -250,7 +250,7 @@ def test_a_batch_that_stops_says_so_in_its_receipt(world: World, monkeypatch: py
     world.pr(1, "a", "a.txt", "A\n", draft=False)
     world.pr(2, "b", "b.txt", "B\n", draft=False)
     with pytest.raises(Stop) as stopped:
-        train.run_batch([1, 2], dry_run=True)
+        train.run_batch([1, 2], dry_run=True, argv=["--batch", "--dry-run", "1", "2"])
     (path,) = (state / "receipts").iterdir()
     data = json.loads(path.read_text())
     assert (data["outcome"], data["stop"]) == ("stopped", str(stopped.value))
@@ -272,7 +272,7 @@ def test_a_batch_interrupted_after_its_run_still_records_the_runs_cost(
 
     world.gh.on_dispatch = lambda gh, run: setattr(gh, "on_read", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        train.run_batch([1, 2], dry_run=False)
+        train.run_batch([1, 2], dry_run=False, argv=["--batch", "1", "2"])
     (path,) = (state / "receipts").iterdir()
     attempt = json.loads(path.read_text())["attempts"][0]
     assert (attempt["run_id"], attempt["runner_seconds_complete"]) == (100, True)
