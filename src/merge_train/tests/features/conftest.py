@@ -3,6 +3,7 @@ stepped through the fake GitHub and the scripted batch (train_fakes)."""
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -471,6 +472,90 @@ def _local_failure_recorded(outcome: Outcome) -> None:
 def _left(outcome: Outcome, number: int) -> None:
     assert number not in landed(outcome).merged
     assert outcome.stop is not None and "the rest is left for the next batch" in str(outcome.stop)
+
+
+# --- one train at a time ---------------------------------------------------------
+
+
+@dataclass
+class Trains:
+    """Two trains, the second started while the first does its work: what
+    each did (a PR landed, a batch run) and what the second said."""
+
+    first: list[str] = field(default_factory=list)
+    first_work: list[str] = field(default_factory=list)
+    first_exit: int | None = None
+    second_work: list[str] = field(default_factory=list)
+    second_exit: int | None = None
+    second_said: list[str] = field(default_factory=list)
+    started: datetime | None = None
+    in_second: bool = False
+
+
+@pytest.fixture
+def trains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Trains:
+    # This test's own lock: under mutmut the configured state dir can be
+    # shared by tests run in parallel.
+    monkeypatch.setattr(train, "TRAIN_LOCK", tmp_path / "scratch" / "state" / "train.lock")
+    return Trains()
+
+
+@given(parsers.parse('a train runs "{argv}"'))
+def _a_train_runs(trains: Trains, argv: str) -> None:
+    trains.first = argv.split()
+
+
+@when(parsers.parse('a second train starts "{second}" while the first lands'))
+def _second_train(trains: Trains, second: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first train's work starts the second train, so the second starts
+    while the first is mid-train: a single train's work is a PR's landing; a
+    batch's starts with its first read, which then ends the batch."""
+    said: list[str] = []
+    monkeypatch.setattr(train, "say", said.append)
+
+    def work(what: str) -> None:
+        if trains.in_second:
+            trains.second_work.append(what)
+            return
+        trains.first_work.append(what)
+        trains.in_second = True
+        before = len(said)
+        try:
+            trains.second_exit = train.main(second.split())
+        finally:
+            trains.in_second = False
+        trains.second_said = said[before:]
+
+    def batch_read(what: str, read: object) -> None:
+        work(f"batch read: {what}")
+        raise Stop("the batch ends after its first read")
+
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: work(f"land {name}"))
+    monkeypatch.setattr(train, "read_retrying", batch_read)
+    trains.started = datetime.now().astimezone().replace(microsecond=0)
+    trains.first_exit = train.main(trains.first)
+
+
+@then("the second train refuses, naming the first train's process, command and start time")
+def _second_refuses(trains: Trains) -> None:
+    assert trains.second_exit == 3, trains.second_said
+    (said,) = trains.second_said
+    assert said.startswith("STOP: "), said
+    assert f"merge-train run {' '.join(trains.first)} (pid {os.getpid()}, since " in said, said
+    since = re.search(r"since (\S+)\)", said)
+    assert since is not None and trains.started is not None
+    assert trains.started <= datetime.fromisoformat(since[1]) <= datetime.now().astimezone(), said
+
+
+@then("the second train did nothing")
+def _second_did_nothing(trains: Trains) -> None:
+    assert trains.second_work == []
+
+
+@then("the first train goes on")
+def _first_goes_on(trains: Trains) -> None:
+    assert len(trains.first_work) == 1
+    assert trains.first_exit != 3
 
 
 # --- shared ----------------------------------------------------------------------

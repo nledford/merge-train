@@ -1,7 +1,11 @@
 """Decision tests for train.py: `uvx --with pytest pytest tests`."""
 
+import contextlib
 import fcntl
+import os
+import signal
 import subprocess
+import sys
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -286,6 +290,142 @@ def test_the_lock_is_released_when_the_body_raises(lock: Path) -> None:
     with pytest.raises(Stop), heavy_lock("train.py", tell=lambda _: None):
         raise Stop("x")
     assert free(lock)
+
+
+# The trains `main` runs: a single train's worktrees, and a batch.
+TRAINS = [["q-a"], ["--batch", "1", "2"]]
+
+
+@pytest.fixture
+def train_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The train lock in this test's own folder, its state dir not yet
+    made (as on a first run): under mutmut the configured state dir can be
+    shared by tests run in parallel."""
+    path = tmp_path / "scratch" / "state" / "train.lock"
+    monkeypatch.setattr(train, "TRAIN_LOCK", path)
+    return path
+
+
+def train_work(monkeypatch: pytest.MonkeyPatch, work) -> list[str]:
+    """`work` as both kinds of train's work: a PR's landing, and a batch's
+    first read; what the train says, collected."""
+    said: list[str] = []
+    monkeypatch.setattr(train, "say", said.append)
+    monkeypatch.setattr(train, "land", lambda name, ask, fixes_main=False: work())
+    monkeypatch.setattr(train, "read_retrying", lambda what, read: work())
+    return said
+
+
+@pytest.mark.parametrize("argv", TRAINS)
+def test_a_train_that_stops_releases_the_train_lock(
+    argv: list[str], train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[bool] = []
+
+    def stop() -> None:
+        held.append(not free(train_lock))
+        raise Stop("x")
+
+    train_work(monkeypatch, stop)
+    assert train.main(argv) == 1
+    assert held == [True]
+    assert free(train_lock)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+@pytest.mark.parametrize("argv", TRAINS)
+def test_a_train_that_raises_releases_the_train_lock(
+    argv: list[str], error: type[BaseException], train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected error, or Ctrl-C (SIGINT's KeyboardInterrupt), on its
+    way out of the train."""
+    held: list[bool] = []
+
+    def fail() -> None:
+        held.append(not free(train_lock))
+        raise error
+
+    train_work(monkeypatch, fail)
+    with pytest.raises(error):
+        train.main(argv)
+    assert held == [True]
+    assert free(train_lock)
+
+
+def test_a_train_refuses_a_holder_that_hasnt_named_itself_yet(
+    train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lock is the holder's flock, not its line: a holder that has taken
+    it and not yet written who it is still holds it."""
+    did: list[bool] = []
+    said = train_work(monkeypatch, lambda: did.append(True))
+    train_lock.parent.mkdir(parents=True)
+    with train_lock.open("a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert train.main(["q-a"]) == 3
+    assert did == []
+    assert said == ["STOP: another train holds state/train.lock (it hasn't said who it is yet); this one did nothing"]
+
+
+# A train in a process of its own: it holds the train lock while landing, and
+# its landing starts a long-lived child process (as a gate or gh's event
+# listener would), prints the child's pid, and sleeps.
+HOLDER = """
+import subprocess, sys, time
+from pathlib import Path
+from merge_train import train
+train.TRAIN_LOCK, train.TRAIN_LOG = Path(sys.argv[1]), Path(sys.argv[2])
+def land(name, ask, fixes_main=False):
+    print(subprocess.Popen(("sleep", "60")).pid, flush=True)
+    time.sleep(60)
+train.land = land
+sys.exit(train.main(["q-a"]))
+"""
+
+
+@pytest.mark.parametrize("signal_", [signal.SIGKILL, signal.SIGTERM])
+def test_a_train_killed_without_cleanup_leaves_the_lock_to_the_next(
+    signal_: signal.Signals, train_lock: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lock goes with the holder's process, so a train killed with no
+    chance to clean up (SIGKILL, or SIGTERM's default) never blocks the next
+    one, even while a child it started lives on; the next train's holder line
+    replaces the dead one's."""
+    env = {**os.environ, "PYTHONPATH": str(Path(train.__file__).resolve().parent.parent)}
+    holder = subprocess.Popen(
+        (sys.executable, "-c", HOLDER, str(train_lock), str(tmp_path / "train.log")),
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    child = None
+    try:
+        assert holder.stdout is not None
+        child = int(holder.stdout.readline())
+        holder.send_signal(signal_)
+        holder.wait(10)
+        landed: list[str] = []
+        third: list[int] = []
+        said: list[str] = []
+        monkeypatch.setattr(train, "say", said.append)
+
+        def land(name: str, ask: bool, fixes_main: bool = False) -> None:
+            landed.append(name)
+            if name == "q-b":
+                third.append(train.main(["q-c"]))
+
+        monkeypatch.setattr(train, "land", land)
+        assert train.main(["q-b"]) == 0
+        assert (landed, third) == (["q-b"], [3])
+        (refusal,) = [line for line in said if line.startswith("STOP: ")]
+        assert f"merge-train run q-b (pid {os.getpid()}, since " in refusal
+        assert f"pid {holder.pid}" not in refusal
+    finally:
+        holder.kill()
+        holder.wait(10)
+        if child is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)
 
 
 class Lanes(unittest.TestCase):

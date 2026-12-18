@@ -114,6 +114,7 @@ RATE_LIMIT_RETRIES = 2
 HEAVY_LOCK = SCRATCH / "heavy.lock"
 GH_TIMEOUT_S: float = 120
 TRAIN_LOG = SCRATCH / "state" / "train.log"
+TRAIN_LOCK = SCRATCH / "state" / "train.lock"
 CODERABBIT = CONFIG.coderabbit
 # CodeRabbit's summary comment names the commit it last assessed, and says when
 # that review left nothing actionable (#2072's summary, 2026-12-06).
