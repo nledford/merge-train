@@ -373,7 +373,7 @@ def test_an_unanswered_merge_never_seen_merged_stops_as_unknown_and_starts_nothi
 ) -> None:
     unanswered_world(world, (1_000_000, None))
     base = world.main()
-    with pytest.raises(Stop, match="#1: the merge gave no answer .*outcome is unknown"):
+    with pytest.raises(Stop, match="#1: the merge gave no answer .*isn't merged after 5 min; its outcome is unknown"):
         batch(world, [1, 2]) if path == "batch" else direct(world, [1, 2])
     assert world.gh.clock.monotonic() >= train.MERGE_ANSWER_S
     assert world.main() == base

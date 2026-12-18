@@ -15,6 +15,7 @@ from train_fakes import (
     UI_AGG,
     FakeGitHub,
     FakeOps,
+    FakeTime,
     H,
 )
 from train_fakes import capacity_notes as _capacity_notes
@@ -1887,3 +1888,21 @@ def test_a_failed_landing_check_after_a_direct_merge_records_it_unchecked(receip
     assert receipt.data["gated"] == []
     assert receipt.data["outcome"] == "prefix-landed"
     assert ops.finished == []
+
+
+def test_an_unanswered_merge_waits_for_githubs_merge_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub may show the PR merged before it shows its merge commit: read again."""
+    views = iter(({"state": "MERGED", "mergeCommit": None}, {"state": "MERGED", "mergeCommit": {"oid": "c" * 40}}))
+    monkeypatch.setattr(train, "pr_state", lambda pr: next(views))
+    monkeypatch.setattr(train, "time", FakeTime())
+    assert train.unanswered_merge(1) == "c" * 40
+
+
+def test_an_unanswered_merge_reads_the_pr_once_more_at_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeTime()
+    views = iter([{"state": "OPEN"}] * (train.MERGE_ANSWER_S // train.MERGE_ANSWER_POLL_S + 1))
+    monkeypatch.setattr(train, "pr_state", lambda pr: next(views, {"state": "MERGED", "mergeCommit": {"oid": "c"}}))
+    monkeypatch.setattr(train, "time", clock)
+    with pytest.raises(train.MergeUnknown):
+        train.unanswered_merge(1)
+    assert clock.monotonic() == train.MERGE_ANSWER_S
