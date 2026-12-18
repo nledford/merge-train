@@ -169,7 +169,7 @@ merge_train.train.x_land__mutmut_321 [0a9ab0fb258a] survived: land's dropped-run
 merge_train.train.x_land__mutmut_322 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_323 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_391 [c96e62e50a7e] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land_one__mutmut_64 [a4115447a56c] survived: the after-merge receipt's fields aren't all asserted; #40
+merge_train.train.x_land_one__mutmut_98 [a4115447a56c] survived: the after-merge receipt's fields aren't all asserted; #40
 merge_train.train.x_main__mutmut_1 [c729a2a087f1] no tests: the train's command line isn't tested in-process yet; #41
 merge_train.train.x_main__mutmut_2 [76a0d4259e92] no tests: the train's command line isn't tested in-process yet; #41
 merge_train.train.x_main__mutmut_3 [49a24e6f6444] no tests: the train's command line isn't tested in-process yet; #41
@@ -217,7 +217,6 @@ merge_train.train.x_required_checks_passed__mutmut_14 [3d3ef119fde7] survived: t
 merge_train.train.x_rerun_dropped__mutmut_98 [b8f8cb605ad4] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
 merge_train.train.x_rerun_dropped__mutmut_99 [ab61e08dd180] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
 merge_train.train.x_rerun_dropped__mutmut_101 [9fffdf0f19e0] survived: the rerun call's text/capture keyword arguments aren't asserted; #46
-merge_train.train.x_run__mutmut_1 [89e3e04e4f11] survived: a run() keyword argument no test tells apart yet; #47
 merge_train.train.x_run_batch__mutmut_1 [76a66f3078ab] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
 merge_train.train.x_run_batch__mutmut_2 [a24929ffb4e2] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
 merge_train.train.x_run_batch__mutmut_3 [bea7b4265663] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
