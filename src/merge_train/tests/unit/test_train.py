@@ -429,6 +429,38 @@ def test_a_train_names_every_open_pr_into_its_base_whose_merge_is_armed() -> Non
     assert train.armed_refusal(prs[1:3]) is None
 
 
+def test_a_cleanup_interrupted_names_every_merge_it_didnt_turn_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl-C (or a second SIGTERM) during the turn-offs ends them; the
+    merges left armed are named, the interrupted one too."""
+    gh = FakeGitHub(monkeypatch)
+    for number in (7, 8):
+        gh.open_pr(number, f"feat/{number}", auto_merge=True)
+    monkeypatch.setattr(train, "_armed", {8, 7})
+
+    def interrupt(gh: FakeGitHub, number: int) -> None:
+        raise KeyboardInterrupt
+
+    gh.on_disarm = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        train.disarm_left()
+    assert gh.said == [
+        (
+            "WARNING: auto-merge may still be on for #7, #8: the train ended before turning it off; turn each off "
+            "with `gh pr merge <number> --disable-auto`, or the next train refuses to start"
+        )
+    ]
+
+
+def test_a_cleanup_turns_off_each_armed_merge_and_forgets_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    for number in (7, 8):
+        gh.open_pr(number, f"feat/{number}", auto_merge=True)
+    monkeypatch.setattr(train, "_armed", {8, 7})
+    train.disarm_left()
+    assert gh.said == ["#7: auto-merge turned off", "#8: auto-merge turned off"]
+    assert train._armed == set()
+
+
 # A train in a process of its own: it holds the train lock while landing, and
 # its landing starts a long-lived child process (as a gate or gh's event
 # listener would), prints the child's pid, and sleeps.
