@@ -2376,3 +2376,26 @@ def test_an_unanswered_merge_reads_the_pr_once_more_at_the_bound(monkeypatch: py
     with pytest.raises(train.MergeUnknown):
         train.unanswered_merge(1)
     assert clock.monotonic() == train.MERGE_ANSWER_S
+
+
+def test_a_runs_answer_that_isnt_a_list_is_read_again_not_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's error object, printed where a list of runs belongs, is no answer."""
+    gh = FakeGitHub(monkeypatch)
+    run = {"databaseId": 100, "headSha": H}
+    answers = iter([{"message": "Server Error"}, [run]])
+    monkeypatch.setattr(train, "gh_json", lambda *args: next(answers))
+    assert train.GitHubBatch(dry_run=False).find_run("train/x", H) == run
+    assert gh.said == ["couldn't read the CI runs of train/x; retrying"]
+
+
+def test_a_pr_answer_that_isnt_an_object_is_read_again_after_a_merge_call_gave_no_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    answers = iter([["not a PR"], {"state": "MERGED", "autoMergeRequest": None}])
+    monkeypatch.setattr(train, "gh_json", lambda *args: next(answers))
+    assert train.unanswered_arm(7).returncode == 0
+    assert gh.said == [
+        "couldn't read #7's merge; retrying",
+        f"#7: `gh pr merge --auto` gave no answer in {train.GH_TIMEOUT_S:g} s; GitHub had already merged it",
+    ]
