@@ -35,6 +35,12 @@ Feature: Unread reviews
     When PR #1 is checked for a batch
     Then it is refused with "unread review by reviewer"
 
+  Scenario: A required commit status that failed and then passed on a newer entry isn't said
+    Given PR #5 is open
+    And its required commit status "Pull request title" failed and then passed on a newer entry
+    When the train watches the open PRs twice
+    Then it says nothing about "Pull request title"
+
   Scenario: A ready PR whose required check failed and then passed on a newer run can join a batch
     Given PR #1 is open and ready
     And its required check "Check (ubuntu-latest)" failed and then passed on a newer run

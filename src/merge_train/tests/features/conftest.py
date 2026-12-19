@@ -135,6 +135,15 @@ def _rerun(gh: FakeGitHub, name: str, first: str, then: str) -> None:
     pr.checks = [*(c for c in passed_checks(pr.number) if c["name"] != name), newer, older]
 
 
+@given(parsers.parse('its required commit status "{name}" {first} and then {then} on a newer entry'))
+def _restatus(gh: FakeGitHub, name: str, first: str, then: str) -> None:
+    pr = list(gh.prs.values())[-1]
+    state = {"failed": "FAILURE", "passed": "SUCCESS"}
+    newer = {"id": f"s{pr.number}-2", "createdAt": "2026-12-19T13:55:40Z", "context": name, "state": state[then]}
+    older = {"id": f"s{pr.number}-1", "createdAt": "2026-12-19T13:39:12Z", "context": name, "state": state[first]}
+    pr.checks = [*(c for c in passed_checks(pr.number) if c["name"] != name), newer, older]
+
+
 @when("a new counted PR is opened")
 def _new_counted(gh: FakeGitHub, outcome: Outcome) -> None:
     outcome.refusal = train.refusal(train.open_prs() or [], new_pr("feat: new", "", "feat/new", []))

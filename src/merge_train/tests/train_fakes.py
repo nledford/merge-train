@@ -46,14 +46,26 @@ def asked(query: str) -> dict[str, set[str]]:
 
 
 def newest_runs(contexts: list[dict]) -> list[dict]:
-    """GitHub's view of a head's checks: each name's run with the highest
-    databaseId, the one created last (none: the later in the list)."""
+    """GitHub's view of a head's checks: each name's entry created last, by
+    its databaseId (a check run) or createdAt (a commit status); with
+    neither, the later in the list."""
     kept: dict[str, dict] = {}
     for c in contexts:
-        held = kept.get(c["name"])
-        if held is None or c.get("databaseId", 0) >= held.get("databaseId", 0):
-            kept[c["name"]] = c
+        held = kept.get(check_of(c))
+        if held is None or c.get("databaseId", c.get("createdAt", 0)) >= held.get(
+            "databaseId", held.get("createdAt", 0)
+        ):
+            kept[check_of(c)] = c
     return list(kept.values())
+
+
+def check_of(context: dict) -> str:
+    """A check run's name or a commit status's context."""
+    return context.get("name") or context["context"]
+
+
+def passed(context: dict) -> bool:
+    return (context.get("conclusion") or context.get("state")) == "SUCCESS"
 
 
 def job(name: str, status: str = "completed", conclusion: str | None = "success", **extra) -> dict:
@@ -258,11 +270,7 @@ class FakeGitHub:
         return passed_checks(pr.number) if pr.checks is None else pr.checks
 
     def green(self, pr: FakePR) -> bool:
-        return all(
-            c.get("conclusion") == "SUCCESS"
-            for c in newest_runs(self.contexts(pr))
-            if c.get("name") in REQUIRED_FALLBACK
-        )
+        return all(passed(c) for c in newest_runs(self.contexts(pr)) if check_of(c) in REQUIRED_FALLBACK)
 
     def rollup(self, pr: FakePR, fields: dict[str, set[str]]) -> dict:
         """The head's check contexts, each cut to the fields the query asked for."""
@@ -622,7 +630,7 @@ class FakeGitHub:
                 pr = self.prs[int(number)]
                 if "--json" in rest:
                     return [
-                        {"name": c["name"], "bucket": "pass" if c.get("conclusion") == "SUCCESS" else "fail"}
+                        {"name": check_of(c), "bucket": "pass" if passed(c) else "fail"}
                         for c in newest_runs(self.contexts(pr))
                     ]
                 return "" if self.green(pr) else None
