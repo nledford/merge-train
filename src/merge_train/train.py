@@ -247,8 +247,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviews(last: 20) { nodes { author { login } state body commit { oid } } }
       comments(last: 30) { nodes { author { login } body createdAt } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { name conclusion }
-        ... on StatusContext { context state }
+        ... on CheckRun { name conclusion startedAt completedAt }
+        ... on StatusContext { context state createdAt }
       } } } } } }
     }
   }
@@ -520,18 +520,38 @@ FAILED_STATUS = {"FAILURE", "ERROR"}
 
 
 def failed_contexts(pr: dict) -> list[dict]:
-    """The failed check runs and commit statuses on the PR's head commit, from the GraphQL answer."""
-    commits = (pr.get("commits") or {}).get("nodes") or []
-    rollup = ((commits[0] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
-    return [
-        node
-        for node in (rollup.get("contexts") or {}).get("nodes") or []
-        if node.get("conclusion") in FAILED_RUN or node.get("state") in FAILED_STATUS
-    ]
+    """The failed check runs and commit statuses on the PR's head commit, each
+    check judged by its newest run, from the GraphQL answer."""
+    return [node for node in newest_contexts(pr) if failed(node)]
+
+
+def failed(node: dict) -> bool:
+    return node.get("conclusion") in FAILED_RUN or node.get("state") in FAILED_STATUS
 
 
 def newest_contexts(pr: dict) -> list[dict]:
-    raise NotImplementedError
+    """The newest run of each check on the PR's head commit, in the rollup's
+    order of first appearance: GitHub judges a check by its newest run, and a
+    rerun (a title edit's `edited` run) leaves the older run in the rollup.
+    A check run is dated by its start, else its end; a commit status by its
+    creation. A run with neither hasn't started: it was queued after every
+    run that has, so it is the newest. A tie counts a failure, since which
+    came last is unknown and a pass mustn't hide it."""
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    rollup = ((commits[0] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
+    newest: dict[str, dict] = {}
+    for node in (rollup.get("contexts") or {}).get("nodes") or []:
+        name = check_name(node)
+        held = newest.get(name)
+        if held is None or dated(node) > dated(held) or (dated(node) == dated(held) and failed(node)):
+            newest[name] = node
+    return list(newest.values())
+
+
+def dated(node: dict) -> tuple[bool, str]:
+    """When a check ran, for ordering one check's runs: undated (queued) sorts last."""
+    at = node.get("startedAt") or node.get("completedAt") or node.get("createdAt")
+    return (at is None, str(at))  # str(): two undated runs tie on "None"
 
 
 def check_name(node: dict) -> str:
@@ -549,12 +569,7 @@ def failed_checks(pr: dict, required: frozenset[str] | None = None) -> list[str]
 def cancelled_required(pr: dict, required: frozenset[str]) -> bool:
     """Whether a required check run on the PR's head ended canceled: maybe a
     job GitHub never started, which the run's jobs tell."""
-    commits = (pr.get("commits") or {}).get("nodes") or []
-    rollup = ((commits[0] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
-    return any(
-        node.get("conclusion") == "CANCELLED" and check_name(node) in required
-        for node in (rollup.get("contexts") or {}).get("nodes") or []
-    )
+    return any(node.get("conclusion") == "CANCELLED" and check_name(node) in required for node in newest_contexts(pr))
 
 
 def review_findings(pr: dict, tested: str) -> list[str]:
@@ -1043,8 +1058,8 @@ query($owner: String!, $name: String!) {
       number
       reviews(last: 50) { nodes { id author { login } state } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { id name conclusion }
-        ... on StatusContext { id context state }
+        ... on CheckRun { id name conclusion startedAt completedAt }
+        ... on StatusContext { id context state createdAt }
       } } } } } }
     } }
   }
