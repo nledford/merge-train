@@ -1524,8 +1524,12 @@ def test_a_failed_read_is_retried_never_a_verdict(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(train, "READ_RETRY_S", 0)
     answers = iter([None, None, {"state": "OPEN"}])
     assert read_retrying("#1", lambda: next(answers)) == {"state": "OPEN"}
-    with pytest.raises(Stop, match="nothing was counted as red"):
+    with pytest.raises(Stop) as batch:
         read_retrying("#1", lambda: None, deadline_s=0)
+    assert str(batch.value) == "couldn't read #1 for 0 min; nothing was counted as red"
+    with pytest.raises(Stop) as single:
+        read_retrying("#1", lambda: None, deadline_s=0, then="; auto-merge not turned on")
+    assert str(single.value) == "couldn't read #1 for 0 min; auto-merge not turned on"
 
 
 @pytest.fixture
@@ -2033,10 +2037,114 @@ def test_required_names_takes_the_rules_when_they_name_checks(monkeypatch: pytes
     assert (train.required_names(), said) == (frozenset({"Lint"}), [])
 
 
+def test_required_names_reads_again_until_github_answers_with_a_list_of_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read (None) and an answer that isn't a list of rules are no
+    answer: neither puts the configured list in force, and neither is kept."""
+    rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Lint"}]}}]
+    answers = iter([None, {"message": "Server Error"}, rules])
+    asked: list[tuple[str, ...]] = []
+    monkeypatch.setattr(train, "say", lambda text: None)
+    monkeypatch.setattr(train, "READ_RETRY_S", 0)
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "gh_json", lambda *args: asked.append(args) or next(answers))
+    assert train.required_names() == frozenset({"Lint"})
+    assert train.required_names() == frozenset({"Lint"})
+    assert len(asked) == 3
+
+
+def own(number: object = 7, cross: object = False, owner: object = None) -> dict:
+    """A `gh pr list` entry: by default the repository's own PR #7."""
+    return {
+        "number": number,
+        "isCrossRepository": cross,
+        "headRepositoryOwner": {"login": train.REPO[0]} if owner is None else owner,
+    }
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        {"number": 7},
+        [7],
+        [own(number="7")],
+        [own(), {"isCrossRepository": False, "headRepositoryOwner": {"login": train.REPO[0]}}],
+        [{"number": 7, "headRepositoryOwner": {"login": train.REPO[0]}}],
+        [own(cross="false")],
+        [own(cross=None)],
+        [{"number": 7, "isCrossRepository": False}],
+        [own(owner=train.REPO[0])],
+        [own(owner={"id": "U_1"})],
+        [own(owner={"login": 7})],
+    ],
+    ids=[
+        "failed",
+        "not a list",
+        "not a PR",
+        "number not a number",
+        "one without a number",
+        "no fork flag",
+        "fork flag not a bool",
+        "fork flag null",
+        "no head owner",
+        "head owner not an object",
+        "head owner without a login",
+        "login not a string",
+    ],
+)
+def test_a_branchs_prs_are_unread_unless_github_lists_prs_it_can_tell_from_forks(
+    monkeypatch: pytest.MonkeyPatch, answer: object
+) -> None:
+    """Without the fork flag and the head's owner, a fork's PR from a branch
+    of the same name can't be told from the branch's own: no answer."""
+    monkeypatch.setattr(train, "gh_json", lambda *args: answer)
+    assert train.branch_prs("feat/a") is None
+
+
+def test_a_branchs_prs_are_only_the_repositorys_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`gh pr list --head` matches a fork's branch of the same name too: a
+    PR from a fork, or from a head GitHub calls the repository's own but
+    owned by another, isn't the branch's. An owner's login matches in any case."""
+    monkeypatch.setattr(train, "REPO", ("Ledger-Keeper", "ledger"))
+    answer = [
+        own(7, owner={"login": "Ledger-Keeper"}),
+        own(8, cross=True, owner={"login": "outsider"}),
+        own(9, owner={"login": "outsider"}),
+        own(10, owner={"login": "ledger-keeper"}),
+        own(11, cross=True, owner={"login": "Ledger-Keeper"}),
+        own(12, owner={"login": "ledger"}),
+    ]
+    monkeypatch.setattr(train, "gh_json", lambda *args: answer)
+    assert [p["number"] for p in train.branch_prs("feat/a") or []] == [7, 10]
+
+
+def test_a_branchs_prs_ask_github_for_what_tells_them_from_forks(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, ...]] = []
+    monkeypatch.setattr(train, "gh_json", lambda *args: asked.append(args) or [])
+    assert train.branch_prs("feat/a") == []
+    (args,) = asked
+    fields = set(args[args.index("--json") + 1].split(","))
+    assert {"number", "labels", "isCrossRepository", "headRepositoryOwner"} <= fields
+    assert args[args.index("--head") + 1] == "feat/a"
+
+
+def test_a_batch_stops_naming_mains_rules_when_their_read_keeps_failing(
+    train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.failing["rules"] = 10**6
+    with pytest.raises(Stop) as stopped:
+        train.run_batch([1, 2], False, ["--batch", "1", "2"])
+    assert str(stopped.value) == "couldn't read main's rules for 15 min; nothing was counted as red"
+    assert gh.said == ["couldn't read main's rules; retrying"]
+
+
 def test_required_names_stops_with_no_rules_and_no_configured_list(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(train, "_required", None)
     monkeypatch.setattr(train, "REQUIRED_FALLBACK", frozenset())
-    monkeypatch.setattr(train, "gh_json", lambda *args: None)
+    monkeypatch.setattr(train, "gh_json", lambda *args: [])
     with pytest.raises(Stop) as stopped:
         train.required_names()
     assert str(stopped.value) == (

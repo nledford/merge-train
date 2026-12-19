@@ -33,6 +33,7 @@ CHECK_MAC = "Check (macos-latest)"
 UI_AGG = "UI journeys (Chromium, axe-core, keyboard)"
 MUT_AGG = "Mutation testing (changed code)"
 REAL_RUN = subprocess.run
+BAD_GATEWAY = subprocess.CompletedProcess(("gh",), 1, "", "HTTP 502: Bad Gateway")
 
 
 def job(name: str, status: str = "completed", conclusion: str | None = "success", **extra) -> dict:
@@ -144,6 +145,7 @@ class FakePR:
     checks: list[dict] | None = None  # the head's check contexts; None: every required check passed
     auto_merge: bool = False
     merge_commit: str | None = None
+    fork: str | None = None  # the owner of the fork the PR's branch is on; None: the repository's own branch
 
 
 def passed_checks(number: int) -> list[dict]:
@@ -183,6 +185,9 @@ class FakeGitHub:
         # (no answer in time) or "error" (a non-zero exit); "refused" arms nothing
         self.arm_fails: dict[int, str] = {}
         self.unreadable: set[int] = set()  # PRs whose `gh pr view <number>` fails
+        # Reads GitHub fails, by kind, each with the failures left: "branch"
+        # (a branch's open PRs), "rules" (main's rules), "state" (PR_STATE).
+        self.failing: dict[str, int] = {}
         # PRs whose REST merge gives no answer: (reads of the PR until it
         # settles, then "MERGED" or "CLOSED"; None: it never settles)
         self.unanswered: dict[int, tuple[int, str | None]] = {}
@@ -253,6 +258,8 @@ class FakeGitHub:
             "autoMergeRequest": {"enabledAt": "2026-12-18T09:00:00Z", "mergeMethod": "SQUASH"}
             if pr.auto_merge
             else None,
+            "isCrossRepository": pr.fork is not None,
+            "headRepositoryOwner": {"id": "U_1", "login": pr.fork or train.REPO[0]},
         }
 
     def pr_state(self, pr: FakePR) -> dict:
@@ -310,6 +317,13 @@ class FakeGitHub:
             if pr.state == "OPEN"
         ]
         return {"rulesets": {"nodes": [ruleset]}, "pullRequests": {"nodes": prs}}
+
+    def fails(self, kind: str) -> bool:
+        """Whether this read of `kind` fails, counting it off `failing`."""
+        left = self.failing.get(kind, 0)
+        if left:
+            self.failing[kind] = left - 1
+        return left > 0
 
     # --- git, as GitHub does it -------------------------------------------------
 
@@ -410,14 +424,14 @@ class FakeGitHub:
     GH_COMMANDS: ClassVar[dict[tuple[str, str], tuple[int, set[str], set[str], dict[str, str | None]]]] = {
         ("pr", "list"): (
             0,
-            {"--state", "--limit", "--json"},
+            {"--state", "--limit", "--json", "--head"},
             set(),
             {"--state": "open", "--limit": "200", "--json": None},
         ),
         ("pr", "checks"): (1, {"--json"}, {"--required"}, {"--required": None}),
         ("pr", "view"): (1, {"--json", "--jq"}, set(), {"--json": None}),
         ("pr", "ready"): (1, set(), set(), {}),
-        ("pr", "merge"): (1, set(), {"--auto", "--squash", "--disable-auto"}, {}),
+        ("pr", "merge"): (1, {"--match-head-commit"}, {"--auto", "--squash", "--disable-auto"}, {}),
         ("pr", "edit"): (1, {"--remove-label"}, set(), {"--remove-label": None}),
         ("pr", "comment"): (1, {"--body"}, set(), {"--body": None}),
         ("run", "list"): (
@@ -508,13 +522,15 @@ class FakeGitHub:
                     return {"data": {"repository": self.watch_view()}}
                 number = int(self.field(rest, "number") or 0)
                 self.on_read(self, number)
+                if "labels(first:" not in query and self.fails("state"):
+                    return BAD_GATEWAY
                 pr = self.prs.get(number)
                 view = None if pr is None else self.batch_view(pr) if "labels(first:" in query else self.pr_state(pr)
                 return {"data": {"repository": {"pullRequest": view}}}
             case ("api", "-X", "PUT", path, *rest) if path.endswith("/merge"):
                 return self.rest_merge(int(path.split("/")[-2]), rest)
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
-                return self.rules
+                return BAD_GATEWAY if self.fails("rules") else self.rules
             case ("api", path) if "/actions/runs/" in path and path.split("&")[0].endswith("/jobs?per_page=100"):
                 run_id = int(path.split("/")[-2])
                 if run_id in self.dispatched:
@@ -562,11 +578,11 @@ class FakeGitHub:
                 if pr is None or pr.number in self.unreadable:
                     return None
                 return {"number": pr.number, "state": pr.state, "autoMergeRequest": self.listed(pr)["autoMergeRequest"]}
-            case ("pr", "view", branch, *_):
-                pr = next((p for p in self.prs.values() if p.branch == branch), None)
-                return None if pr is None else {"number": pr.number, "state": pr.state, "labels": self.labels(pr)}
-            case ("pr", "list", *_):
-                return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN"]
+            case ("pr", "list", *rest):
+                head = self.flag(rest, "--head")
+                if head is not None and self.fails("branch"):
+                    return BAD_GATEWAY
+                return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN" and head in {None, pr.branch}]
             case ("pr", "checks", number, *rest):
                 pr = self.prs[int(number)]
                 if "--json" in rest:
@@ -578,10 +594,16 @@ class FakeGitHub:
             case ("pr", "ready", number, *_):
                 self.prs[int(number)].draft = False
                 return ""
-            case ("pr", "merge", number, "--auto", "--squash"):
+            case ("pr", "merge", number, "--auto", "--squash", *rest):
                 pr = self.prs[int(number)]
+                expected = self.flag(rest, "--match-head-commit")
+                assert expected, f"auto-merge armed on whatever head the PR has, not the tested one: {args}"
                 if pr.draft:
                     return subprocess.CompletedProcess(("gh",), 1, "", "Pull request is in draft state")
+                if expected != self.head(pr):
+                    return subprocess.CompletedProcess(
+                        ("gh",), 1, "", "GraphQL: Head branch was modified. Review and try the merge again."
+                    )
                 fails = self.arm_fails.get(pr.number)
                 pr.auto_merge = fails != "refused"
                 if fails == "timeout":

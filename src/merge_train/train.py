@@ -1137,16 +1137,27 @@ def docs_checks(wt: Path, pr: int | str) -> None:
     say(f"{tag(pr)} docs-only: {len(DOCS_CHECKS)} docs checks passed")
 
 
+def main_rules() -> list | None:
+    """`GET /repos/{o}/{r}/rules/branches/{base}`'s answer, a list of rules;
+    None on a failed read or an answer that isn't a list."""
+    answer = gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}")
+    return answer if isinstance(answer, list) else None
+
+
 _required: frozenset[str] | None = None
 
 
 def required_names() -> frozenset[str]:
     """The required check names, read from GitHub once per run; the
-    configuration's list when the rules API gives none, and a stop when that
-    is empty too (with no required check, no failure would count)."""
+    configuration's list when the rules API answers with none, and a stop
+    when that is empty too (with no required check, no failure would count).
+    A failed read is read again (`read_retrying`), never "none", and isn't
+    kept: a read that keeps failing stops the train."""
     global _required
     if _required is None:
-        found = parse_required(gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
+        # Read first in `land`, before anything is pushed or armed; nothing
+        # more is true of every caller.
+        found = parse_required(read_retrying("main's rules", main_rules, then=""))
         if not found and not REQUIRED_FALLBACK:
             raise Stop(f"the rules API gave no required checks and {CONFIG.source} lists none in [ci] required")
         if not found:
@@ -1367,16 +1378,62 @@ def pr_dropped(branch: str, tested: str) -> float | None:
     return rerun_dropped(newest, jobs, tested)
 
 
+BRANCH_PR_FIELDS = "number,labels,isCrossRepository,headRepositoryOwner"
+
+
+def branch_prs(branch: str) -> list[dict] | None:
+    """The repository's own open PRs whose head is `branch`. `gh pr list
+    --head` matches a fork's branch of the same name too, so a PR from a
+    fork, or from a head another owner holds, is left out (logins match in
+    any case, as GitHub's do). None on a failed read or an answer that can't
+    tell them apart (a PR without a number, the fork flag or the head's
+    owner), so that only GitHub's own empty list means there is none."""
+    answer = gh_json(
+        "pr", "list", "--head", branch, "--state", "open", "--limit", "200", "--json", BRANCH_PR_FIELDS
+    )  # fmt: skip
+    if not isinstance(answer, list) or not all(map(readable_branch_pr, answer)):
+        return None
+    owner = REPO[0].casefold()
+    return [p for p in answer if not p["isCrossRepository"] and p["headRepositoryOwner"]["login"].casefold() == owner]
+
+
+def readable_branch_pr(pr: object) -> bool:
+    """Whether a `gh pr list` entry holds what `branch_prs` reads."""
+    if not isinstance(pr, dict):
+        return False
+    head_owner = pr.get("headRepositoryOwner")
+    return (
+        isinstance(pr.get("number"), int)
+        and isinstance(pr.get("isCrossRepository"), bool)
+        and isinstance(head_owner, dict)
+        and isinstance(head_owner.get("login"), str)
+    )
+
+
+def pr_for(name: str, branch: str) -> dict:
+    """The one open PR for the worktree `name`'s `branch`. A failed read is
+    read again (`read_retrying`), never "no open PR"; none, or more than
+    one, stops the train."""
+    prs = read_retrying(f"the open PR for {branch}", lambda: branch_prs(branch), then="; nothing was pushed or armed")
+    if not prs:
+        raise Stop(f"{name}: no open PR for {branch}")
+    if len(prs) > 1:
+        raise Stop(f"{name}: {len(prs)} open PRs for {branch}: {', '.join(f'#{p["number"]}' for p in prs)}")
+    return prs[0]
+
+
 def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     wt = WORKTREES / name
     if not wt.is_dir():
         raise Stop(f"{name}: no worktree")
     target_env(wt)
     branch = run("git", "branch", "--show-current", cwd=wt)
-    view = gh_json("pr", "view", branch, "--json", "number,state,labels")
-    if not isinstance(view, dict) or view.get("state") != "OPEN":
-        raise Stop(f"{name}: no open PR for {branch}")
+    view = pr_for(name, branch)
     pr = view["number"]
+    # Read before anything is pushed or armed (the merge wait reads them
+    # again, from the cache): a read of main's rules that keeps failing stops
+    # the train here, with nothing to undo.
+    required_names()
     if PARKED in label_names(view):
         unpark(pr)
     watch()
@@ -1416,8 +1473,8 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     if ask_coderabbit:
         await_coderabbit(pr, tested)
     else:
-        view = pr_state(pr)
-        if view is not None and coderabbit_verdict(view, tested) is Review.FINDINGS:
+        view = read_retrying(f"#{pr}", lambda: pr_state(pr), then="; auto-merge not turned on")
+        if coderabbit_verdict(view, tested) is Review.FINDINGS:
             raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
     # Recorded before the call: GitHub may arm the merge and the call still
     # fail (no answer in time, a non-zero exit, an interrupt). Turning off a
@@ -1425,7 +1482,8 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     _armed.add(pr)
     try:
         auto = subprocess.run(
-            ("gh", "pr", "merge", str(pr), "--auto", "--squash"),
+            # GitHub refuses to arm the merge once the head isn't the tested one.
+            ("gh", "pr", "merge", str(pr), "--auto", "--squash", "--match-head-commit", tested),
             env=gh_env(),
             capture_output=True,
             text=True,
@@ -1483,8 +1541,11 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                 raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
             events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
 
-    merged = (pr_state(pr) or {}).get("mergeCommit") or {}
     _armed.discard(pr)  # merged: nothing left armed to turn off
+    try:
+        merged = read_retrying(f"#{pr}", lambda: pr_state(pr), then="").get("mergeCommit") or {}
+    except Stop as unread:
+        raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
     run("git", "fetch", "-q", "origin", cwd=wt)
     same = (
         subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
@@ -1956,10 +2017,12 @@ def bisect_verdict(order: list[int], candidate: int, alone_green: bool) -> Bisec
     return BisectVerdict(None, others, candidate)
 
 
-def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S):
+def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S, then: str = "; nothing was counted as red"):
     """`read()` until it gives an answer (None: a failed read, a rate limit or
     a network error), saying once that it retries; a failed read is never a
-    verdict. Stops after `deadline_s`."""
+    verdict. Stops after `deadline_s`, the stop's message followed by `then`
+    (as written: "; …" or empty): what the stop leaves true. The default is
+    the batch's, whose reads it was made for."""
     deadline = time.monotonic() + deadline_s
     said = False
     while True:
@@ -1967,7 +2030,7 @@ def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S):
         if got is not None:
             return got
         if time.monotonic() > deadline:
-            raise Stop(f"couldn't read {what} for {deadline_s / 60:g} min; nothing was counted as red")
+            raise Stop(f"couldn't read {what} for {deadline_s / 60:g} min{then}")
         if not said:
             say(f"couldn't read {what}; retrying")
             said = True
@@ -2783,9 +2846,7 @@ def run_batch(numbers: list[int], dry_run: bool, argv: list[str]) -> None:
     `land_batch` with a receipt, all under the train lock (`argv` names the
     command in its holder line)."""
     with train_lock(argv):
-        problems = preflight_problems(
-            read_retrying("main's rules", lambda: gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
-        )
+        problems = preflight_problems(read_retrying("main's rules", main_rules))
         if problems:
             raise Stop("batching refused: " + "; ".join(problems))
         open_list = read_retrying("the open PRs", open_prs)

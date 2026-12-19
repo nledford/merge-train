@@ -56,10 +56,12 @@ second_brief = ""
 # one a batch dispatches).
 workflow = "CI"
 workflow_file = "ci.yml"
-# The ruleset's required checks: the fallback when GitHub's rules API gives
-# none, and the exact set a batch requires (it refuses to batch when the
-# ruleset's set differs). Empty by default: then a run stops when the rules
-# API gives none, and batching is refused while the ruleset requires any.
+# The ruleset's required checks: the fallback when GitHub's rules API answers
+# with none (a read that fails is read again, then stops the run; it never
+# counts as none), and the exact set a batch requires (it refuses to batch
+# when the ruleset's set differs). Empty by default: then a run stops when the
+# rules API answers with none, and batching is refused while the ruleset
+# requires any.
 required = ["Lint", "Tests", "Pull request title"]
 # The required check that proves a behavior change's first commit is a failing
 # test; a pull request labeled with labels.behavior must pass it to be batched.
