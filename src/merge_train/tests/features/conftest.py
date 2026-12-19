@@ -632,6 +632,11 @@ def _open_from(gh: FakeGitHub, number: int, branch: str) -> None:
     gh.open_pr(number, branch, title=f"PR {number}")
 
 
+@given(parsers.parse('PR #{number:d} is open from "{owner}"\'s fork, from the branch "{branch}"'))
+def _open_from_fork(gh: FakeGitHub, number: int, owner: str, branch: str) -> None:
+    gh.open_pr(number, branch, title=f"PR {number}", fork=owner)
+
+
 @given(parsers.re(r"GitHub fails (?P<times>the first|every) read of (?P<read>the branch's PRs|main's rules)"))
 def _fails(gh: FakeGitHub, times: str, read: str) -> None:
     gh.failing[READS[read]] = 1 if times == "the first" else 10**6

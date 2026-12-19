@@ -1989,7 +1989,7 @@ def bisect_verdict(order: list[int], candidate: int, alone_green: bool) -> Bisec
     return BisectVerdict(None, others, candidate)
 
 
-def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S):
+def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S, then: str = ""):
     """`read()` until it gives an answer (None: a failed read, a rate limit or
     a network error), saying once that it retries; a failed read is never a
     verdict. Stops after `deadline_s`."""

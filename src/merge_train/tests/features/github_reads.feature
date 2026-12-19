@@ -31,6 +31,17 @@ Feature: A failed GitHub read is never an answer
     When the train looks for the open PR of "feat/same"
     Then the train stops with "2 open PRs for feat/same: #7, #8"
 
+  Scenario: A fork's PR from a branch of the same name isn't the branch's PR
+    Given PR #9 is open from "outsider"'s fork, from the branch "feat/7"
+    When the train looks for the open PR of "feat/7"
+    Then the train stops with "no open PR for feat/7"
+
+  Scenario: A fork's PR beside the branch's own PR doesn't hide it
+    Given PR #7 is open and ready
+    And PR #9 is open from "outsider"'s fork, from the branch "feat/7"
+    When the train looks for the open PR of "feat/7"
+    Then it finds PR #7
+
   Scenario: A failed read of main's rules is read again, and the rules decide
     Given main's rules require only "Lint"
     And GitHub fails the first read of main's rules

@@ -145,6 +145,7 @@ class FakePR:
     checks: list[dict] | None = None  # the head's check contexts; None: every required check passed
     auto_merge: bool = False
     merge_commit: str | None = None
+    fork: str | None = None  # the owner of the fork the PR's branch is on; None: the repository's own branch
 
 
 def passed_checks(number: int) -> list[dict]:
@@ -257,6 +258,8 @@ class FakeGitHub:
             "autoMergeRequest": {"enabledAt": "2026-12-18T09:00:00Z", "mergeMethod": "SQUASH"}
             if pr.auto_merge
             else None,
+            "isCrossRepository": pr.fork is not None,
+            "headRepositoryOwner": {"id": "U_1", "login": pr.fork or train.REPO[0]},
         }
 
     def pr_state(self, pr: FakePR) -> dict:
@@ -428,7 +431,7 @@ class FakeGitHub:
         ("pr", "checks"): (1, {"--json"}, {"--required"}, {"--required": None}),
         ("pr", "view"): (1, {"--json", "--jq"}, set(), {"--json": None}),
         ("pr", "ready"): (1, set(), set(), {}),
-        ("pr", "merge"): (1, set(), {"--auto", "--squash", "--disable-auto"}, {}),
+        ("pr", "merge"): (1, {"--match-head-commit"}, {"--auto", "--squash", "--disable-auto"}, {}),
         ("pr", "edit"): (1, {"--remove-label"}, set(), {"--remove-label": None}),
         ("pr", "comment"): (1, {"--body"}, set(), {"--body": None}),
         ("run", "list"): (
@@ -591,10 +594,16 @@ class FakeGitHub:
             case ("pr", "ready", number, *_):
                 self.prs[int(number)].draft = False
                 return ""
-            case ("pr", "merge", number, "--auto", "--squash"):
+            case ("pr", "merge", number, "--auto", "--squash", *rest):
                 pr = self.prs[int(number)]
+                expected = self.flag(rest, "--match-head-commit")
+                assert expected, f"auto-merge armed on whatever head the PR has, not the tested one: {args}"
                 if pr.draft:
                     return subprocess.CompletedProcess(("gh",), 1, "", "Pull request is in draft state")
+                if expected != self.head(pr):
+                    return subprocess.CompletedProcess(
+                        ("gh",), 1, "", "GraphQL: Head branch was modified. Review and try the merge again."
+                    )
                 fails = self.arm_fails.get(pr.number)
                 pr.auto_merge = fails != "refused"
                 if fails == "timeout":
