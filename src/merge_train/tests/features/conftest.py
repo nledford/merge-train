@@ -123,6 +123,27 @@ def _optional_failed(gh: FakeGitHub, name: str) -> None:
     pr.checks = [*(pr.checks or passed_checks(pr.number)), {"id": f"c-{name}", "name": name, "conclusion": "FAILURE"}]
 
 
+@given(parsers.parse('its required check "{name}" {first} and then {then} on a newer run'))
+def _rerun(gh: FakeGitHub, name: str, first: str, then: str) -> None:
+    pr = list(gh.prs.values())[-1]
+    conclusion = {"failed": "FAILURE", "passed": "SUCCESS"}
+    runs = [
+        {
+            "id": f"c{pr.number}-{name}-1",
+            "name": name,
+            "conclusion": conclusion[first],
+            "startedAt": "2026-12-19T13:39:12Z",
+        },
+        {
+            "id": f"c{pr.number}-{name}-2",
+            "name": name,
+            "conclusion": conclusion[then],
+            "startedAt": "2026-12-19T13:55:40Z",
+        },
+    ]
+    pr.checks = [*(c for c in passed_checks(pr.number) if c["name"] != name), *runs]
+
+
 @when("a new counted PR is opened")
 def _new_counted(gh: FakeGitHub, outcome: Outcome) -> None:
     outcome.refusal = train.refusal(train.open_prs() or [], new_pr("feat: new", "", "feat/new", []))

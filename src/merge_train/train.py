@@ -530,6 +530,10 @@ def failed_contexts(pr: dict) -> list[dict]:
     ]
 
 
+def newest_contexts(pr: dict) -> list[dict]:
+    raise NotImplementedError
+
+
 def check_name(node: dict) -> str:
     """A check run's name or a commit status's context."""
     return node.get("name") or node.get("context") or "?"
