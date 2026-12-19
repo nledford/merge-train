@@ -1155,7 +1155,9 @@ def required_names() -> frozenset[str]:
     kept: a read that keeps failing stops the train."""
     global _required
     if _required is None:
-        found = parse_required(read_retrying("main's rules", main_rules))
+        # Read first in `land`, before anything is pushed or armed; nothing
+        # more is true of every caller.
+        found = parse_required(read_retrying("main's rules", main_rules, then=""))
         if not found and not REQUIRED_FALLBACK:
             raise Stop(f"the rules API gave no required checks and {CONFIG.source} lists none in [ci] required")
         if not found:
@@ -1376,23 +1378,43 @@ def pr_dropped(branch: str, tested: str) -> float | None:
     return rerun_dropped(newest, jobs, tested)
 
 
+BRANCH_PR_FIELDS = "number,labels,isCrossRepository,headRepositoryOwner"
+
+
 def branch_prs(branch: str) -> list[dict] | None:
-    """The open PRs whose head is `branch`; None on a failed read or an
-    answer that isn't a list of PRs with numbers, so that only GitHub's own
-    empty list means there is none."""
-    answer = gh_json("pr", "list", "--head", branch, "--state", "open", "--limit", "200", "--json", "number,labels")
-    if not isinstance(answer, list) or not all(
-        isinstance(p, dict) and isinstance(p.get("number"), int) for p in answer
-    ):
+    """The repository's own open PRs whose head is `branch`. `gh pr list
+    --head` matches a fork's branch of the same name too, so a PR from a
+    fork, or from a head another owner holds, is left out (logins match in
+    any case, as GitHub's do). None on a failed read or an answer that can't
+    tell them apart (a PR without a number, the fork flag or the head's
+    owner), so that only GitHub's own empty list means there is none."""
+    answer = gh_json(
+        "pr", "list", "--head", branch, "--state", "open", "--limit", "200", "--json", BRANCH_PR_FIELDS
+    )  # fmt: skip
+    if not isinstance(answer, list) or not all(map(readable_branch_pr, answer)):
         return None
-    return answer
+    owner = REPO[0].casefold()
+    return [p for p in answer if not p["isCrossRepository"] and p["headRepositoryOwner"]["login"].casefold() == owner]
+
+
+def readable_branch_pr(pr: object) -> bool:
+    """Whether a `gh pr list` entry holds what `branch_prs` reads."""
+    if not isinstance(pr, dict):
+        return False
+    head_owner = pr.get("headRepositoryOwner")
+    return (
+        isinstance(pr.get("number"), int)
+        and isinstance(pr.get("isCrossRepository"), bool)
+        and isinstance(head_owner, dict)
+        and isinstance(head_owner.get("login"), str)
+    )
 
 
 def pr_for(name: str, branch: str) -> dict:
     """The one open PR for the worktree `name`'s `branch`. A failed read is
     read again (`read_retrying`), never "no open PR"; none, or more than
     one, stops the train."""
-    prs = read_retrying(f"the open PR for {branch}", lambda: branch_prs(branch))
+    prs = read_retrying(f"the open PR for {branch}", lambda: branch_prs(branch), then="; nothing was pushed or armed")
     if not prs:
         raise Stop(f"{name}: no open PR for {branch}")
     if len(prs) > 1:
@@ -1450,15 +1472,18 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     run("gh", "pr", "ready", str(pr), check=False)
     if ask_coderabbit:
         await_coderabbit(pr, tested)
-    elif coderabbit_verdict(read_retrying(f"#{pr}", lambda: pr_state(pr)), tested) is Review.FINDINGS:
-        raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    else:
+        view = read_retrying(f"#{pr}", lambda: pr_state(pr), then="; auto-merge not turned on")
+        if coderabbit_verdict(view, tested) is Review.FINDINGS:
+            raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
     # Recorded before the call: GitHub may arm the merge and the call still
     # fail (no answer in time, a non-zero exit, an interrupt). Turning off a
     # merge that was never armed is harmless (`disarm`).
     _armed.add(pr)
     try:
         auto = subprocess.run(
-            ("gh", "pr", "merge", str(pr), "--auto", "--squash"),
+            # GitHub refuses to arm the merge once the head isn't the tested one.
+            ("gh", "pr", "merge", str(pr), "--auto", "--squash", "--match-head-commit", tested),
             env=gh_env(),
             capture_output=True,
             text=True,
@@ -1516,8 +1541,11 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                 raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
             events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
 
-    merged = read_retrying(f"#{pr}", lambda: pr_state(pr)).get("mergeCommit") or {}
     _armed.discard(pr)  # merged: nothing left armed to turn off
+    try:
+        merged = read_retrying(f"#{pr}", lambda: pr_state(pr), then="").get("mergeCommit") or {}
+    except Stop as unread:
+        raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
     run("git", "fetch", "-q", "origin", cwd=wt)
     same = (
         subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
@@ -1989,10 +2017,12 @@ def bisect_verdict(order: list[int], candidate: int, alone_green: bool) -> Bisec
     return BisectVerdict(None, others, candidate)
 
 
-def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S, then: str = ""):
+def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S, then: str = "; nothing was counted as red"):
     """`read()` until it gives an answer (None: a failed read, a rate limit or
     a network error), saying once that it retries; a failed read is never a
-    verdict. Stops after `deadline_s`."""
+    verdict. Stops after `deadline_s`, the stop's message followed by `then`
+    (as written: "; …" or empty): what the stop leaves true. The default is
+    the batch's, whose reads it was made for."""
     deadline = time.monotonic() + deadline_s
     said = False
     while True:
@@ -2000,7 +2030,7 @@ def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S, then: st
         if got is not None:
             return got
         if time.monotonic() > deadline:
-            raise Stop(f"couldn't read {what} for {deadline_s / 60:g} min; nothing was counted as red")
+            raise Stop(f"couldn't read {what} for {deadline_s / 60:g} min{then}")
         if not said:
             say(f"couldn't read {what}; retrying")
             said = True
