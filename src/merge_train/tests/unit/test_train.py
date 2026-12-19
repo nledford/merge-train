@@ -872,6 +872,9 @@ def test_a_commit_status_is_judged_by_its_newest_entry() -> None:
     assert failed_checks(rollup({**old, "createdAt": LATE}, {**new, "createdAt": EARLY})) == ["ci/x"]
     undated = {"context": "ci/x", "state": "PENDING"}
     assert newest_contexts(rollup(new, undated)) == [undated]
+    # A time that isn't text is no time: it never meets text in a comparison.
+    odd = {"context": "ci/x", "state": "PENDING", "createdAt": 1766152540}
+    assert newest_contexts(rollup(new, odd)) == [odd]
 
 
 def test_a_check_run_and_a_commit_status_of_one_name_are_each_judged() -> None:
