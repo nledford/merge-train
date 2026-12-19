@@ -1137,16 +1137,25 @@ def docs_checks(wt: Path, pr: int | str) -> None:
     say(f"{tag(pr)} docs-only: {len(DOCS_CHECKS)} docs checks passed")
 
 
+def main_rules() -> list | None:
+    """`GET /repos/{o}/{r}/rules/branches/{base}`'s answer, a list of rules;
+    None on a failed read or an answer that isn't a list."""
+    answer = gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}")
+    return answer if isinstance(answer, list) else None
+
+
 _required: frozenset[str] | None = None
 
 
 def required_names() -> frozenset[str]:
     """The required check names, read from GitHub once per run; the
-    configuration's list when the rules API gives none, and a stop when that
-    is empty too (with no required check, no failure would count)."""
+    configuration's list when the rules API answers with none, and a stop
+    when that is empty too (with no required check, no failure would count).
+    A failed read is read again (`read_retrying`), never "none", and isn't
+    kept: a read that keeps failing stops the train."""
     global _required
     if _required is None:
-        found = parse_required(gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
+        found = parse_required(read_retrying("main's rules", main_rules))
         if not found and not REQUIRED_FALLBACK:
             raise Stop(f"the rules API gave no required checks and {CONFIG.source} lists none in [ci] required")
         if not found:
@@ -1367,8 +1376,28 @@ def pr_dropped(branch: str, tested: str) -> float | None:
     return rerun_dropped(newest, jobs, tested)
 
 
+def branch_prs(branch: str) -> list[dict] | None:
+    """The open PRs whose head is `branch`; None on a failed read or an
+    answer that isn't a list of PRs with numbers, so that only GitHub's own
+    empty list means there is none."""
+    answer = gh_json("pr", "list", "--head", branch, "--state", "open", "--limit", "200", "--json", "number,labels")
+    if not isinstance(answer, list) or not all(
+        isinstance(p, dict) and isinstance(p.get("number"), int) for p in answer
+    ):
+        return None
+    return answer
+
+
 def pr_for(name: str, branch: str) -> dict:
-    raise NotImplementedError
+    """The one open PR for the worktree `name`'s `branch`. A failed read is
+    read again (`read_retrying`), never "no open PR"; none, or more than
+    one, stops the train."""
+    prs = read_retrying(f"the open PR for {branch}", lambda: branch_prs(branch))
+    if not prs:
+        raise Stop(f"{name}: no open PR for {branch}")
+    if len(prs) > 1:
+        raise Stop(f"{name}: {len(prs)} open PRs for {branch}: {', '.join(f'#{p["number"]}' for p in prs)}")
+    return prs[0]
 
 
 def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
@@ -1377,10 +1406,12 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
         raise Stop(f"{name}: no worktree")
     target_env(wt)
     branch = run("git", "branch", "--show-current", cwd=wt)
-    view = gh_json("pr", "view", branch, "--json", "number,state,labels")
-    if not isinstance(view, dict) or view.get("state") != "OPEN":
-        raise Stop(f"{name}: no open PR for {branch}")
+    view = pr_for(name, branch)
     pr = view["number"]
+    # Read before anything is pushed or armed (the merge wait reads them
+    # again, from the cache): a read of main's rules that keeps failing stops
+    # the train here, with nothing to undo.
+    required_names()
     if PARKED in label_names(view):
         unpark(pr)
     watch()
@@ -1419,10 +1450,8 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     run("gh", "pr", "ready", str(pr), check=False)
     if ask_coderabbit:
         await_coderabbit(pr, tested)
-    else:
-        view = pr_state(pr)
-        if view is not None and coderabbit_verdict(view, tested) is Review.FINDINGS:
-            raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    elif coderabbit_verdict(read_retrying(f"#{pr}", lambda: pr_state(pr)), tested) is Review.FINDINGS:
+        raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
     # Recorded before the call: GitHub may arm the merge and the call still
     # fail (no answer in time, a non-zero exit, an interrupt). Turning off a
     # merge that was never armed is harmless (`disarm`).
@@ -1487,7 +1516,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                 raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
             events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
 
-    merged = (pr_state(pr) or {}).get("mergeCommit") or {}
+    merged = read_retrying(f"#{pr}", lambda: pr_state(pr)).get("mergeCommit") or {}
     _armed.discard(pr)  # merged: nothing left armed to turn off
     run("git", "fetch", "-q", "origin", cwd=wt)
     same = (
@@ -2787,9 +2816,7 @@ def run_batch(numbers: list[int], dry_run: bool, argv: list[str]) -> None:
     `land_batch` with a receipt, all under the train lock (`argv` names the
     command in its holder line)."""
     with train_lock(argv):
-        problems = preflight_problems(
-            read_retrying("main's rules", lambda: gh_json("api", f"repos/{'/'.join(REPO)}/rules/branches/{MAIN}"))
-        )
+        problems = preflight_problems(read_retrying("main's rules", main_rules))
         if problems:
             raise Stop("batching refused: " + "; ".join(problems))
         open_list = read_retrying("the open PRs", open_prs)

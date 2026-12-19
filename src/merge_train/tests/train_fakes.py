@@ -575,11 +575,6 @@ class FakeGitHub:
                 if pr is None or pr.number in self.unreadable:
                     return None
                 return {"number": pr.number, "state": pr.state, "autoMergeRequest": self.listed(pr)["autoMergeRequest"]}
-            case ("pr", "view", branch, *_):
-                if self.fails("branch"):
-                    return BAD_GATEWAY
-                pr = next((p for p in self.prs.values() if p.branch == branch), None)
-                return None if pr is None else {"number": pr.number, "state": pr.state, "labels": self.labels(pr)}
             case ("pr", "list", *rest):
                 head = self.flag(rest, "--head")
                 if head is not None and self.fails("branch"):
