@@ -789,6 +789,9 @@ def test_the_merge_wait_stops_only_on_a_required_failure() -> None:
 
 
 EARLY, LATE = "2026-12-19T13:39:12Z", "2026-12-19T13:55:40Z"
+# Ladderback #2467's two runs of one check: the later-created (higher id) one
+# started 5 s before the other.
+OLD, NEW = 155291025755, 155291032098
 
 
 def rollup(*nodes: dict) -> dict:
@@ -799,53 +802,67 @@ def rollup(*nodes: dict) -> dict:
     }
 
 
-def run(name: str, conclusion: str | None, started: str | None, completed: str | None = None) -> dict:
-    return {"name": name, "conclusion": conclusion, "startedAt": started, "completedAt": completed}
+def run(name: str, conclusion: str | None, run_id: object = None, started: str | None = None) -> dict:
+    """A check run as the rollup gives it; no `run_id`: none given."""
+    node = {"name": name, "conclusion": conclusion, "startedAt": started}
+    return node if run_id is None else {**node, "databaseId": run_id}
 
 
 def test_an_older_failed_run_doesnt_count_once_a_newer_run_of_the_same_check_passed() -> None:
     """Ladderback #2532: the title check failed, the title was edited, and the
     rerun passed on the same head; GitHub judged it passing, the train stopped."""
     title = "Pull request title"
-    pr = rollup(run(title, "FAILURE", EARLY, EARLY), run(title, "SUCCESS", LATE, LATE))
+    pr = rollup(run(title, "FAILURE", OLD), run(title, "SUCCESS", NEW))
     assert failed_checks(pr) == []
     assert judge_wait(pr, "a" * 40) is Wait.KEEP_WAITING
     assert judge_wait(pr, "a" * 40, frozenset({title})) is Wait.KEEP_WAITING
     # The rollup's order doesn't decide: the newer run does.
-    assert failed_checks(rollup(run(title, "SUCCESS", LATE), run(title, "FAILURE", EARLY))) == []
+    assert failed_checks(rollup(run(title, "SUCCESS", NEW), run(title, "FAILURE", OLD))) == []
 
 
 def test_a_newer_failed_run_still_counts_after_an_older_pass() -> None:
     title = "Pull request title"
-    pr = rollup(run(title, "FAILURE", LATE, LATE), run(title, "SUCCESS", EARLY, EARLY))
+    pr = rollup(run(title, "FAILURE", NEW), run(title, "SUCCESS", OLD))
     assert failed_checks(pr) == [title]
     assert judge_wait(pr, "a" * 40, frozenset({title})) is Wait.CHECK_FAILED
 
 
 def test_a_newer_pending_run_counts_as_pending() -> None:
     lint = "Lint"
-    passed, running = run(lint, "SUCCESS", EARLY, EARLY), run(lint, None, LATE)
+    passed, running = run(lint, "SUCCESS", OLD), run(lint, None, NEW)
     assert newest_contexts(rollup(passed, running)) == [running]
-    failed = run(lint, "FAILURE", EARLY, EARLY)
+    failed = run(lint, "FAILURE", OLD)
     assert judge_wait(rollup(failed, running), "a" * 40) is Wait.KEEP_WAITING
-    # A queued run has no time yet: it came after every run that started.
-    queued = run(lint, None, None)
-    assert newest_contexts(rollup(failed, queued)) == [queued]
-    assert newest_contexts(rollup(queued, failed)) == [queued]
+
+
+def test_a_run_is_newer_by_its_id_not_its_start() -> None:
+    """Ladderback #2467: the later-created run started first; #2419: two runs
+    started in the same second. A run's id is the order GitHub made them in."""
+    title = "Pull request title"
+    newer_first = rollup(run(title, "FAILURE", OLD, "2026-12-19T13:55:45Z"), run(title, "SUCCESS", NEW, LATE))
+    assert failed_checks(newer_first) == []
+    same_second = rollup(run(title, "SUCCESS", NEW, LATE), run(title, "FAILURE", OLD, LATE))
+    assert failed_checks(same_second) == []
+    assert failed_checks(rollup(run(title, "FAILURE", NEW, LATE), run(title, "SUCCESS", OLD, LATE))) == [title]
 
 
 def test_each_check_is_judged_by_its_own_newest_run() -> None:
-    a, b = run("A", "FAILURE", LATE), run("B", "SUCCESS", LATE)
-    older_a, older_b = run("A", "SUCCESS", EARLY), run("B", "FAILURE", EARLY)
+    a, b = run("A", "FAILURE", NEW), run("B", "SUCCESS", NEW + 1)
+    older_a, older_b = run("A", "SUCCESS", OLD), run("B", "FAILURE", OLD + 1)
     assert newest_contexts(rollup(older_a, b, a, older_b)) == [a, b]
     assert failed_checks(rollup(older_a, b, a, older_b)) == ["A"]
 
 
-def test_a_run_without_a_start_is_dated_by_its_end() -> None:
-    ended_late, started_between = run("A", "FAILURE", None, LATE), run("A", "SUCCESS", "2026-12-19T13:40:00Z")
-    assert failed_checks(rollup(started_between, ended_late)) == ["A"]
-    # Its end dates it: it isn't taken for a queued run, which would be newest.
-    assert failed_checks(rollup(run("A", "FAILURE", None, EARLY), run("A", "SUCCESS", LATE))) == []
+def test_a_run_without_an_id_counts_as_the_newest() -> None:
+    """A cautious default only: every check run GitHub gives has an id. One
+    without counts as the newest, so a pass with an id can't hide it."""
+    lint = "Lint"
+    unknown = run(lint, None)
+    assert newest_contexts(rollup(run(lint, "SUCCESS", NEW), unknown)) == [unknown]
+    assert newest_contexts(rollup(unknown, run(lint, "SUCCESS", NEW))) == [unknown]
+    # An id that isn't a number is no id: it never meets a number in a comparison.
+    odd = run(lint, None, "155291032099")
+    assert newest_contexts(rollup(run(lint, "SUCCESS", NEW), odd)) == [odd]
 
 
 def test_a_commit_status_is_judged_by_its_newest_entry() -> None:
@@ -853,24 +870,40 @@ def test_a_commit_status_is_judged_by_its_newest_entry() -> None:
     new = {"context": "ci/x", "state": "SUCCESS", "createdAt": LATE}
     assert failed_checks(rollup(old, new)) == []
     assert failed_checks(rollup({**old, "createdAt": LATE}, {**new, "createdAt": EARLY})) == ["ci/x"]
+    undated = {"context": "ci/x", "state": "PENDING"}
+    assert newest_contexts(rollup(new, undated)) == [undated]
 
 
-def test_a_tie_in_time_counts_the_failure() -> None:
-    """Two runs of one check at the same second: which came last is unknown,
-    so the failure counts rather than hide behind a pass."""
+def test_a_check_run_and_a_commit_status_of_one_name_are_each_judged() -> None:
+    passed = run("X", "SUCCESS", NEW)
+    status = {"context": "X", "state": "FAILURE", "createdAt": LATE}
+    assert newest_contexts(rollup(passed, status)) == [passed, status]
+    assert failed_checks(rollup(passed, status)) == ["X"]
+
+
+def test_a_tie_counts_the_failure() -> None:
+    """Two entries of one check that nothing orders: the failure counts rather
+    than hide behind a pass."""
     for nodes in (
-        (run("A", "SUCCESS", LATE), run("A", "FAILURE", LATE)),
-        (run("A", "FAILURE", LATE), run("A", "SUCCESS", LATE)),
+        (run("A", "SUCCESS"), run("A", "FAILURE")),
+        (run("A", "FAILURE"), run("A", "SUCCESS")),
+        (
+            {"context": "A", "state": "SUCCESS", "createdAt": LATE},
+            {"context": "A", "state": "ERROR", "createdAt": LATE},
+        ),
+        (
+            {"context": "A", "state": "ERROR", "createdAt": LATE},
+            {"context": "A", "state": "SUCCESS", "createdAt": LATE},
+        ),
     ):
         assert failed_checks(rollup(*nodes)) == ["A"]
-    assert failed_checks(rollup(run("A", "SUCCESS", None), run("A", "FAILURE", None))) == ["A"]
 
 
 def test_a_cancellation_counts_only_on_the_newest_run() -> None:
     required = frozenset({CHECK_MAC})
-    rerun = rollup(run(CHECK_MAC, "CANCELLED", EARLY, EARLY), run(CHECK_MAC, "SUCCESS", LATE, LATE))
+    rerun = rollup(run(CHECK_MAC, "CANCELLED", OLD), run(CHECK_MAC, "SUCCESS", NEW))
     assert not cancelled_required(rerun, required)
-    dropped = rollup(run(CHECK_MAC, "SUCCESS", EARLY, EARLY), run(CHECK_MAC, "CANCELLED", LATE, LATE))
+    dropped = rollup(run(CHECK_MAC, "SUCCESS", OLD), run(CHECK_MAC, "CANCELLED", NEW))
     assert cancelled_required(dropped, required)
 
 

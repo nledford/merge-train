@@ -127,21 +127,12 @@ def _optional_failed(gh: FakeGitHub, name: str) -> None:
 def _rerun(gh: FakeGitHub, name: str, first: str, then: str) -> None:
     pr = list(gh.prs.values())[-1]
     conclusion = {"failed": "FAILURE", "passed": "SUCCESS"}
-    runs = [
-        {
-            "id": f"c{pr.number}-{name}-1",
-            "name": name,
-            "conclusion": conclusion[first],
-            "startedAt": "2026-12-19T13:39:12Z",
-        },
-        {
-            "id": f"c{pr.number}-{name}-2",
-            "name": name,
-            "conclusion": conclusion[then],
-            "startedAt": "2026-12-19T13:55:40Z",
-        },
-    ]
-    pr.checks = [*(c for c in passed_checks(pr.number) if c["name"] != name), *runs]
+    # Ladderback #2467's shape: the newer run (the higher id) started first,
+    # and the rollup lists it before the older one.
+    newer = {"id": f"c{pr.number}-2", "databaseId": 155291032098, "name": name, "conclusion": conclusion[then]}
+    older = {"id": f"c{pr.number}-1", "databaseId": 155291025755, "name": name, "conclusion": conclusion[first]}
+    newer["startedAt"], older["startedAt"] = "2026-12-19T13:55:40Z", "2026-12-19T13:55:45Z"
+    pr.checks = [*(c for c in passed_checks(pr.number) if c["name"] != name), newer, older]
 
 
 @when("a new counted PR is opened")

@@ -35,6 +35,18 @@ Feature: Unread reviews
     When PR #1 is checked for a batch
     Then it is refused with "unread review by reviewer"
 
+  Scenario: A ready PR whose required check failed and then passed on a newer run can join a batch
+    Given PR #1 is open and ready
+    And its required check "Check (ubuntu-latest)" failed and then passed on a newer run
+    When PR #1 is checked for a batch
+    Then it fits
+
+  Scenario: A ready PR whose required check passed and then failed on a newer run can't join a batch
+    Given PR #1 is open and ready
+    And its required check "Check (ubuntu-latest)" passed and then failed on a newer run
+    When PR #1 is checked for a batch
+    Then it is refused with "required check 'Check (ubuntu-latest)' is fail"
+
   Scenario: A ready PR whose reviews were all said can join a batch
     Given PR #1 is open and ready
     And "reviewer" commented on PR #1

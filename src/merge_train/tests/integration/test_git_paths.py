@@ -412,6 +412,27 @@ def test_a_train_that_raises_in_its_merge_wait_turns_off_the_auto_merge_it_armed
     assert disarmed(world)
 
 
+def test_the_merge_wait_judges_a_check_by_its_newest_run(world: World) -> None:
+    """Ladderback #2532: the title check failed, the title was edited, and its
+    rerun on the same head ran and passed; the older failure stays in the
+    rollup. The train waits for the rerun and merges, as GitHub does."""
+    title = "Pull request title"  # another workflow's check: never a dropped shard
+    reads = 0
+
+    def rerun_the_title_check(gh: FakeGitHub, pr: FakePR) -> None:
+        nonlocal reads
+        reads += 1
+        newer = {"databaseId": 155291032098, "name": title, "conclusion": None if reads == 1 else "SUCCESS"}
+        older = {"databaseId": 155291025755, "name": title, "conclusion": "FAILURE"}
+        pr.checks = [*(c for c in passed_checks(7) if c["name"] != title), newer, older]
+
+    world.pr(7, "a", "a.txt", "A\n")
+    after_arming(world, rerun_the_title_check)
+    assert train.main(["a"]) == 0, world.gh.said
+    assert world.gh.prs[7].state == "MERGED"
+    assert reads >= 2
+
+
 def test_a_train_whose_merge_wait_runs_out_turns_off_the_auto_merge_it_armed(world: World) -> None:
     world.pr(7, "a", "a.txt", "A\n")
     world.gh.prs[7].checks = pending_checks()
