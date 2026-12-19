@@ -576,9 +576,9 @@ def later[K: Ordered](at: K | None, held: K | None, failure: bool) -> bool:
     """Whether an entry at `at` replaces the one held at `held`: it is later,
     or unordered (None) while the held one is ordered, or tied with it and
     failed."""
-    if at == held:
-        return failure
-    return held is not None and (at is None or at > held)
+    if at is None or held is None:
+        return held is not None or (at is None and failure)
+    return at > held or (at == held and failure)
 
 
 def check_name(node: dict) -> str:
