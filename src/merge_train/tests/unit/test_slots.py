@@ -157,15 +157,6 @@ def test_unpark_removes_the_label_then_says_so(gh: list[tuple[str, ...]], monkey
     ]
 
 
-def test_unpark_stops_when_the_open_prs_cant_be_listed(
-    gh: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(train, "open_prs", lambda: None)
-    with pytest.raises(Stop):
-        unpark(7)
-    assert gh == []
-
-
 # --- the review watch -------------------------------------------------------------
 
 REQUIRED = {

@@ -447,7 +447,10 @@ def train_lock(argv: list[str]):
     before = signal.signal(signal.SIGTERM, terminated)
     try:
         with locked(argv):
-            refusal = armed_refusal(read_retrying("the open PRs", open_prs))
+            # Read first: until it answers, the train has touched nothing.
+            refusal = armed_refusal(
+                read_retrying("the open PRs", open_prs, then="; the train touched no PR, branch or checkout")
+            )
             if refusal:
                 raise Busy(refusal)
             try:
@@ -1060,10 +1063,9 @@ def open_prs() -> list[dict] | None:
 def unpark(pr: int) -> None:
     """Take a parked PR into the train: counted, it must fit a free slot; then
     it loses the label, before anything rebases or pushes it. Checked before
-    the label goes, so a refusal leaves the PR parked and the count in bounds."""
-    prs = open_prs()
-    if prs is None:
-        raise Stop(f"#{pr}: couldn't list the open PRs to count slots")
+    the label goes, so a refusal leaves the PR parked and the count in bounds.
+    A failed read of the open PRs is read again (`read_retrying`)."""
+    prs = read_retrying("the open PRs", open_prs, then=f"; #{pr} stays parked")
     mine = next((p for p in prs if p.get("number") == pr), None)
     if mine is None:
         raise Stop(f"#{pr}: not among the open PRs")
@@ -1238,25 +1240,44 @@ def say_once(sha: str, text: str) -> None:
         say(text)
 
 
+def listed(answer: object) -> list | None:
+    """A gh answer that is a list; None for any other (a failed read gives None)."""
+    return answer if isinstance(answer, list) else None
+
+
 def run_jobs(run: dict) -> JobsVerdict | None:
     """The verdict on a CI run from its newest attempt's jobs, with the
-    annotations of the gating jobs canceled unstarted read; None on a gh error."""
+    annotations of the gating jobs canceled unstarted read; None before
+    GitHub lists any job. A failed read is read again (`read_jobs`)."""
     got = read_jobs(run, required_names())
     return None if got is None else got[1]
 
 
+def job_list(run_id: object) -> list | None:
+    """A CI run's newest attempt's jobs as GitHub lists them, maybe none yet;
+    None on a failed read."""
+    answer = gh_json("api", f"repos/{'/'.join(REPO)}/actions/runs/{run_id}/jobs?per_page=100")
+    return listed(answer.get("jobs")) if isinstance(answer, dict) else None
+
+
 def read_jobs(run: dict, required: frozenset[str]) -> tuple[list[dict], JobsVerdict] | None:
     """A CI run's newest attempt's jobs and their verdict over `required`;
-    None on a gh error or before GitHub lists any job."""
+    None before GitHub lists any job. A failed read of the jobs, or of a
+    dropped job's annotations (which tell a capacity drop from an ordinary
+    one), is read again (`read_retrying`), never "no job" or "no notice": one
+    that keeps failing stops the train, naming the read."""
     run_id = run.get("databaseId")
-    answer = gh_json("api", f"repos/{'/'.join(REPO)}/actions/runs/{run_id}/jobs?per_page=100")
-    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    jobs = read_retrying(f"the jobs of run {run_id}", lambda: job_list(run_id), then="")
     if not jobs:
         return None
     not_acquired: set[int] = set()
     for job_id in dropped_candidates(jobs, required):
-        notes = gh_json("api", f"repos/{'/'.join(REPO)}/check-runs/{job_id}/annotations")
-        if isinstance(notes, list) and any(NOT_ACQUIRED in (n.get("message") or "") for n in notes):
+        notes = read_retrying(
+            f"the annotations of job {job_id}",
+            lambda job_id=job_id: listed(gh_json("api", f"repos/{'/'.join(REPO)}/check-runs/{job_id}/annotations")),
+            then="",
+        )
+        if any(NOT_ACQUIRED in str(n.get("message")) for n in notes):
             not_acquired.add(job_id)
     return jobs, judge_jobs(jobs, required, not_acquired, time.time(), run.get("status") == "completed")
 
@@ -1402,26 +1423,26 @@ def pr_dropped(branch: str, tested: str) -> float | None:
     """A required check on the PR's head ended canceled or failed: if only
     jobs GitHub never started explain it (an aggregate fails when its shard
     was dropped), rerun the PR's CI run as on main and give the seconds to add
-    to the deadline (`rerun_dropped`'s); else None."""
-    runs = gh_json(
-        "run",
-        "list",
-        "--branch",
-        branch,
-        "--commit",
-        tested,
-        "--workflow",
-        CONFIG.workflow,
-        "--json",
-        "status,conclusion,databaseId",
-    )
-    if not isinstance(runs, list) or not runs:
+    to the deadline (`rerun_dropped`'s); else None. A failed read of the
+    runs or their jobs is read again (`read_retrying`), never "not dropped":
+    one that keeps failing stops the train, naming the read."""
+    runs = read_retrying(f"the CI runs of {branch}", lambda: pr_runs(branch, tested), then="")
+    if not runs:
         return None
     newest = max(runs, key=lambda r: r.get("databaseId") or 0)
     jobs = run_jobs(newest)
     if jobs is None or not jobs.dropped or jobs.ci is MainCI.RED:
         return None
     return rerun_dropped(newest, jobs, tested)
+
+
+def pr_runs(branch: str, tested: str) -> list | None:
+    """The CI runs on `branch` at `tested`; None on a failed read."""
+    answer = gh_json(
+        "run", "list", "--branch", branch, "--commit", tested, "--workflow", CONFIG.workflow,
+        "--json", "status,conclusion,databaseId",
+    )  # fmt: skip
+    return listed(answer)
 
 
 BRANCH_PR_FIELDS = "number,labels,isCrossRepository,headRepositoryOwner"
@@ -1538,7 +1559,8 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
             timeout=GH_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
-        raise Stop(f"#{pr}: `gh pr merge --auto` gave no answer in {GH_TIMEOUT_S:g} s; check the PR") from None
+        # Merged or armed, the wait below sees it merge (and main's tree checked).
+        auto = unanswered_arm(pr)
     by_hand = auto.returncode != 0 and "stack" in (auto.stderr + auto.stdout).lower()
     if auto.returncode and not by_hand:
         raise Stop(f"`gh pr merge` failed: {(auto.stderr or auto.stdout).strip()[-300:]}")
@@ -1600,6 +1622,37 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
         raise Stop(f"#{pr} merged, but main's tree differs from the tested one; check before the next")
     say(f"#{pr} merged; main holds the tested tree")
     clean_up(wt, branch, pr)
+
+
+def merge_view(pr: int) -> dict | None:
+    """The PR's state and auto-merge request; None on a failed read."""
+    answer = gh_json("pr", "view", str(pr), "--json", "state,autoMergeRequest")
+    return answer if isinstance(answer, dict) else None
+
+
+def unanswered_arm(pr: int) -> subprocess.CompletedProcess:
+    """`gh pr merge --auto` gave no answer in time, and GitHub may have done
+    anything (Ladderback #2531, 2026-12-19: merged it): the PR, read again,
+    says what. Merged or armed, the train goes on to wait for the merge, as
+    on the call's own success (returned); neither stops it. A failed read is
+    read again (`read_retrying`); one that keeps failing stops the train,
+    naming the read, and the merge, maybe armed, is turned off on the way
+    out (it is on `_armed`)."""
+    no_answer = f"#{pr}: `gh pr merge --auto` gave no answer in {GH_TIMEOUT_S:g} s"
+    try:
+        view = read_retrying(f"#{pr}'s merge", lambda: merge_view(pr), then="")
+    except Stop as unread:
+        raise Stop(f"{no_answer}, and {unread}") from None
+    if view.get("state") == "MERGED":
+        say(f"{no_answer}; GitHub had already merged it")
+    elif view.get("state") == "OPEN" and view.get("autoMergeRequest"):
+        say(f"{no_answer}; GitHub armed its merge, so the train waits for it")
+    else:
+        raise Stop(f"{no_answer}, and #{pr}, read again, is neither merged nor armed")
+    return subprocess.CompletedProcess(
+        (),  # pragma: no mutate (`land` never reads the args: () and None read the same)
+        0,
+    )
 
 
 def disarm_left() -> None:
@@ -1690,9 +1743,10 @@ def clean_up(wt: Path, branch: str, pr: int) -> None:
 
 def await_coderabbit(pr: int, tested: str) -> None:
     """Ask CodeRabbit to review the tested head unless it already has, and
-    wait for its verdict: findings or no verdict in time stop the train."""
-    view = pr_state(pr)
-    if view is not None and coderabbit_verdict(view, tested) is Review.CLEAN:
+    wait for its verdict: findings or no verdict in time stop the train. A
+    failed first read is read again (`read_retrying`), never "not reviewed"."""
+    view = read_retrying(f"#{pr}", lambda: pr_state(pr), then="; auto-merge not turned on")
+    if coderabbit_verdict(view, tested) is Review.CLEAN:
         say(f"#{pr} CodeRabbit already found nothing on {tested[:9]}")
         return
     run("gh", "pr", "comment", str(pr), "--body", f"@{CODERABBIT} review")
@@ -2508,6 +2562,15 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
 # --- batches: the real git and GitHub side ------------------------------------
 
 
+def dispatched_runs(branch: str) -> list | None:
+    """The CI runs dispatched on `branch`; None on a failed read."""
+    answer = gh_json(
+        "run", "list", "--workflow", CONFIG.workflow, "--branch", branch,
+        "--event", "workflow_dispatch", "--json", "databaseId,status,conclusion,headSha",
+    )  # fmt: skip
+    return listed(answer)
+
+
 def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
     """git in `cwd`, the checkout (ROOT) by default; a failure stops unless `check` is False."""
     done = subprocess.run(
@@ -2726,17 +2789,18 @@ class GitHubBatch:
             time.sleep(POLL_S)
 
     def find_run(self, branch: str, commit: str) -> dict | None:
+        """The newest run dispatched on `branch` at `commit`; None when GitHub,
+        read after DISPATCH_FIND_S, still lists none. A failed read is read
+        again (`read_retrying`), never "no run yet"."""
         deadline = time.monotonic() + DISPATCH_FIND_S
-        while time.monotonic() < deadline:
-            runs = gh_json(
-                "run", "list", "--workflow", CONFIG.workflow, "--branch", branch,
-                "--event", "workflow_dispatch", "--json", "databaseId,status,conclusion,headSha",
-            )  # fmt: skip
-            mine = [r for r in runs if r.get("headSha") == commit] if isinstance(runs, list) else []
+        while True:
+            runs = read_retrying(f"the CI runs of {branch}", lambda: dispatched_runs(branch))
+            mine = [r for r in runs if r.get("headSha") == commit]
             if mine:
                 return max(mine, key=lambda r: r.get("databaseId") or 0)
+            if time.monotonic() >= deadline:
+                return None
             time.sleep(10)
-        return None
 
     def finish(self, result: CIResult, wait_optional: bool) -> Finished:
         """Done with a combined run: after a batch landed, give its optional
