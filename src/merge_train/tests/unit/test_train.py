@@ -1208,7 +1208,7 @@ def test_optional_jobs_summarize_failures_and_unfinished_jobs(monkeypatch: pytes
     ]
     monkeypatch.setattr(train, "read_jobs", lambda run, required, **_: (jobs, train.JobsVerdict(MainCI.GREEN)))
     monkeypatch.setattr(train, "OPTIONAL_WAIT_S", 0)
-    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 1.0)).__next__)
+    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 0.0, 1.0)).__next__)
     result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch")
 
     summary = train.GitHubBatch(dry_run=False).optional_results(result)

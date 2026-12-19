@@ -126,6 +126,11 @@ MERGE_DEADLINE_S = 2 * 3600
 # person should look at before the train starts anything else.
 MERGE_ANSWER_S = 300
 MERGE_ANSWER_POLL_S = 15
+# A failed read of GitHub is read again every READ_RETRY_S for READ_DEADLINE_S
+# (`read_retrying`); a batch's stop then says what it leaves true, NOTHING_RED.
+READ_DEADLINE_S = 15 * 60
+READ_RETRY_S = 30
+NOTHING_RED = "; nothing was counted as red"
 REVIEW_DEADLINE_S = 45 * 60
 REVIEW_POLL_S = 90
 # A rate-limited ask is repeated after the wait CodeRabbit names, this many times.
@@ -1245,11 +1250,12 @@ def listed(answer: object) -> list | None:
     return answer if isinstance(answer, list) else None
 
 
-def run_jobs(run: dict) -> JobsVerdict | None:
+def run_jobs(run: dict, then: str) -> JobsVerdict | None:
     """The verdict on a CI run from its newest attempt's jobs, with the
     annotations of the gating jobs canceled unstarted read; None before
-    GitHub lists any job. A failed read is read again (`read_jobs`)."""
-    got = read_jobs(run, required_names())
+    GitHub lists any job. A failed read is read again (`read_jobs`, `then`
+    ending its stop)."""
+    got = read_jobs(run, required_names(), then=then)
     return None if got is None else got[1]
 
 
@@ -1260,14 +1266,17 @@ def job_list(run_id: object) -> list | None:
     return listed(answer.get("jobs")) if isinstance(answer, dict) else None
 
 
-def read_jobs(run: dict, required: frozenset[str]) -> tuple[list[dict], JobsVerdict] | None:
+def read_jobs(
+    run: dict, required: frozenset[str], *, then: str, deadline_s: float = READ_DEADLINE_S
+) -> tuple[list[dict], JobsVerdict] | None:
     """A CI run's newest attempt's jobs and their verdict over `required`;
     None before GitHub lists any job. A failed read of the jobs, or of a
     dropped job's annotations (which tell a capacity drop from an ordinary
-    one), is read again (`read_retrying`), never "no job" or "no notice": one
-    that keeps failing stops the train, naming the read."""
+    one), is read again (`read_retrying`, for `deadline_s` each), never "no
+    job" or "no notice": one that keeps failing stops the train, naming the
+    read, `then` saying what the stop leaves true."""
     run_id = run.get("databaseId")
-    jobs = read_retrying(f"the jobs of run {run_id}", lambda: job_list(run_id), then="")
+    jobs = read_retrying(f"the jobs of run {run_id}", lambda: job_list(run_id), deadline_s, then)
     if not jobs:
         return None
     not_acquired: set[int] = set()
@@ -1275,7 +1284,8 @@ def read_jobs(run: dict, required: frozenset[str]) -> tuple[list[dict], JobsVerd
         notes = read_retrying(
             f"the annotations of job {job_id}",
             lambda job_id=job_id: listed(gh_json("api", f"repos/{'/'.join(REPO)}/check-runs/{job_id}/annotations")),
-            then="",
+            deadline_s,
+            then,
         )
         if any(NOT_ACQUIRED in str(n.get("message")) for n in notes):
             not_acquired.add(job_id)
@@ -1366,13 +1376,15 @@ def note_optional(sha: str, verdict: JobsVerdict) -> None:
         record_optional_failures(OPTIONAL_FAILURES, time.strftime("%Y-%m-%d"), sha, verdict.optional_failures)
 
 
-def await_main_green(base: str, pr: int) -> None:
+def await_main_green(base: str, pr: int, then: str = "") -> None:
     """Wait for CI on the main commit this PR was tested on; a red main stops
     the train before another PR builds on it (rule 276). Only the required
     checks count: a failed optional job is said and logged, and a required job
     GitHub never started is rerun (`rerun_dropped`), a capacity wait pushing
     the deadline back by its length. Says once that it waits, and stops if
-    the PR leaves OPEN meanwhile (merged by hand)."""
+    the PR leaves OPEN meanwhile (merged by hand). A jobs read that keeps
+    failing stops it, `then` saying what that leaves true (a batch's
+    NOTHING_RED)."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
     said = False
     while True:
@@ -1394,7 +1406,7 @@ def await_main_green(base: str, pr: int) -> None:
             newest = max(pushed, key=lambda r: r.get("databaseId") or 0)
             # The jobs decide when they can be read: only the required checks
             # gate, so an optional job running or failed doesn't hold the train.
-            jobs = run_jobs(newest)
+            jobs = run_jobs(newest, then)
             if jobs is not None:
                 note_optional(base, jobs)
                 verdict = jobs.ci
@@ -1430,7 +1442,7 @@ def pr_dropped(branch: str, tested: str) -> float | None:
     if not runs:
         return None
     newest = max(runs, key=lambda r: r.get("databaseId") or 0)
-    jobs = run_jobs(newest)
+    jobs = run_jobs(newest, "")
     if jobs is None or not jobs.dropped or jobs.ci is MainCI.RED:
         return None
     return rerun_dropped(newest, jobs, tested)
@@ -1649,9 +1661,12 @@ def unanswered_arm(pr: int) -> subprocess.CompletedProcess:
         say(f"{no_answer}; GitHub armed its merge, so the train waits for it")
     else:
         raise Stop(f"{no_answer}, and #{pr}, read again, is neither merged nor armed")
+    # `land` reads the output only after a non-zero exit, and never the args.
     return subprocess.CompletedProcess(
-        (),  # pragma: no mutate (`land` never reads the args: () and None read the same)
+        (),  # pragma: no mutate (never read: () and None read the same)
         0,
+        "",  # pragma: no mutate (read only after a non-zero exit)
+        "",  # pragma: no mutate (read only after a non-zero exit)
     )
 
 
@@ -1803,8 +1818,6 @@ CI_REPORT_S = 3 * 3600  # a combined run with no verdict by then is abandoned
 DISPATCH_FIND_S = 5 * 60  # time for a dispatched run to show in the runs list
 OPTIONAL_WAIT_S = 45 * 60  # after a green batch lands, time for the optional jobs before the run is canceled
 PR_RUNS_LISTED = 20  # a PR head's pull_request runs read for its cost; that many means there may be more
-READ_DEADLINE_S = 15 * 60
-READ_RETRY_S = 30
 BATCH_WT = WORKTREES / "train-batch"
 RECEIPTS = SCRATCH / "state" / "receipts"
 BEHAVIOR = CONFIG.behavior_label
@@ -2117,7 +2130,7 @@ def bisect_verdict(order: list[int], candidate: int, alone_green: bool) -> Bisec
     return BisectVerdict(None, others, candidate)
 
 
-def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S, then: str = "; nothing was counted as red"):
+def read_retrying(what: str, read, deadline_s: float = READ_DEADLINE_S, then: str = NOTHING_RED):
     """`read()` until it gives an answer (None: a failed read, a rate limit or
     a network error), saying once that it retries; a failed read is never a
     verdict. Stops after `deadline_s`, the stop's message followed by `then`
@@ -2714,7 +2727,7 @@ class GitHubBatch:
         if self.dry_run:
             say(f"dry run: would wait for main's CI on {base[:9]}")
             return
-        await_main_green(base, pr)
+        await_main_green(base, pr, NOTHING_RED)
 
     def build(self, base: str, members: list[Member]) -> Built:
         have(base)
@@ -2766,7 +2779,7 @@ class GitHubBatch:
                 f"run {run_id}",
                 lambda: gh_json("run", "view", str(run_id), "--json", "databaseId,status,conclusion"),
             )
-            got = read_jobs(view, gated) if isinstance(view, dict) else None
+            got = read_jobs(view, gated, then=NOTHING_RED) if isinstance(view, dict) else None
             if got is not None:
                 jobs, verdict = got
                 extra = sorted({j.get("name") or "?" for j in jobs if (j.get("name") or "").startswith(DISPATCH_ONLY)})
@@ -2815,7 +2828,17 @@ class GitHubBatch:
         deadline = time.monotonic() + OPTIONAL_WAIT_S
         gated, _ = dispatch_required(REQUIRED_FALLBACK)
         while True:
-            got = read_jobs({"databaseId": result.run_id}, gated)
+            # Read after the merges, the jobs decide nothing: a read that keeps
+            # failing to the end of the wait is a summary, never a stop.
+            try:
+                got = read_jobs(
+                    {"databaseId": result.run_id},
+                    gated,
+                    then="",  # pragma: no mutate (the stop is caught below, its message never read)
+                    deadline_s=deadline - time.monotonic(),
+                )
+            except Stop:
+                return {"run_id": result.run_id, "failed": [], "unfinished": ["(jobs unreadable)"]}
             jobs = got[0] if got else []
             rest = [j for j in jobs if not (j.get("name") or "").startswith(DISPATCH_ONLY)]
             unfinished = [j.get("name") or "?" for j in rest if j.get("status") != "completed"]

@@ -248,21 +248,21 @@ merge_train.train.x_run_batch__mutmut_175 [d211db4411b0] no tests: no test drive
 merge_train.train.x_run_batch__mutmut_176 [3412d9eb8209] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
 merge_train.train.xǁConflictǁ__init____mutmut_1 [08e6d3c97587] survived: the conflict's message text isn't asserted; #50
 merge_train.train.xǁGitHubBatchǁci__mutmut_70 [b7b2f9a76e4a] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_119 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_123 [446fe88ae707] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_124 [6dd63988bbde] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_125 [4d0a0bc94898] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_127 [0dad58e56099] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_128 [1e893b7124e9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_129 [58e55cd36bb5] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_130 [7eb304e17fe2] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_131 [1585355aceff] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_132 [6df4718c27c9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_133 [332ae448ed00] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_134 [cf3179089ebc] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_135 [75b4b937a7ad] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_136 [1dd1d652833c] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_137 [e5b4b0b56b22] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_121 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_125 [446fe88ae707] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_126 [6dd63988bbde] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_127 [4d0a0bc94898] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_129 [0dad58e56099] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_130 [1e893b7124e9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_131 [58e55cd36bb5] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_132 [7eb304e17fe2] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_133 [1585355aceff] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_134 [6df4718c27c9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_135 [332ae448ed00] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_136 [cf3179089ebc] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_137 [75b4b937a7ad] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_138 [1dd1d652833c] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_139 [e5b4b0b56b22] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁland_single__mutmut_4 [bb0601b89a4c] no tests: no test lands a single member through the batch ops yet; #52
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_1 [53a27ac894fb] no tests: no test reads a member's lanes through the changed-paths command yet; #53
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_2 [0a15f7e1956f] no tests: no test reads a member's lanes through the changed-paths command yet; #53
@@ -284,12 +284,12 @@ merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_17 [b5c2321de9c4] no test
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_18 [ed8088c9c355] no tests: no test reads a member's lanes through the changed-paths command yet; #53
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_19 [2a4c7609098f] no tests: no test reads a member's lanes through the changed-paths command yet; #53
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_20 [56e1b4a0dbea] no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_19 [652af17b26c6] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_21 [31825804277c] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_22 [40482b4b79f0] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_23 [6c8d16eb593a] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_24 [37968fe3297a] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_25 [de54b06d7486] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_28 [652af17b26c6] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_30 [31825804277c] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_31 [40482b4b79f0] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_32 [6c8d16eb593a] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_33 [37968fe3297a] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_34 [de54b06d7486] survived: the dispatch-only filter on optional results isn't asserted; #54
 merge_train.train.xǁListenerǁ__enter____mutmut_6 [eefce0e4ff53] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
 merge_train.train.xǁListenerǁ__enter____mutmut_8 [ba3d3bbd5184] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
 merge_train.train.xǁListenerǁ__enter____mutmut_9 [cdf39eed0cf5] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
