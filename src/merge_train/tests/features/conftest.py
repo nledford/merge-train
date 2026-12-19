@@ -16,6 +16,7 @@ from train_fakes import (
     NOW,
     FakeGitHub,
     FakeOps,
+    H,
     capacity_notes,
     green_run,
     job,
@@ -629,6 +630,18 @@ def _refuses_armed(trains: Trains, number: int, title: str) -> None:
     assert said.endswith("; this one touched no PR, branch or checkout"), said
 
 
+@then(parsers.parse('the train stops, saying "{text}"'))
+def _train_stops_saying(trains: Trains, gh: FakeGitHub, text: str) -> None:
+    assert trains.first_exit == 1, trains.second_err
+    assert gh.said[-1] == f"STOP: {text}", gh.said
+
+
+@then("the train did no work")
+def _no_work(trains: Trains, gh: FakeGitHub) -> None:
+    assert trains.first_work == []
+    assert {call[1:3] for call in gh.calls} == {("pr", "list")}
+
+
 @then("the train read the open PRs and touched nothing")
 def _touched_nothing(trains: Trains, gh: FakeGitHub) -> None:
     assert trains.first_work == []
@@ -638,7 +651,14 @@ def _touched_nothing(trains: Trains, gh: FakeGitHub) -> None:
 
 # --- GitHub's reads ----------------------------------------------------------------
 
-READS = {"the branch's PRs": "branch", "main's rules": "rules"}
+READS = {
+    "the branch's PRs": "branch",
+    "main's rules": "rules",
+    "the run's jobs": "jobs",
+    "the jobs' annotations": "annotations",
+    "the CI runs": "runs",
+    "the open PRs": "open",
+}
 
 
 def read_calls(gh: FakeGitHub, read: str) -> list[tuple[str, ...]]:
@@ -658,9 +678,118 @@ def _open_from_fork(gh: FakeGitHub, number: int, owner: str, branch: str) -> Non
     gh.open_pr(number, branch, title=f"PR {number}", fork=owner)
 
 
-@given(parsers.re(r"GitHub fails (?P<times>the first|every) read of (?P<read>the branch's PRs|main's rules)"))
-def _fails(gh: FakeGitHub, times: str, read: str) -> None:
-    gh.failing[READS[read]] = 1 if times == "the first" else 10**6
+@given(
+    parsers.re(
+        rf"GitHub fails (?P<times>the first|every) read of (?P<read>{'|'.join(map(re.escape, READS))})"
+        r"(?: for (?P<minutes>\d+) minutes)?$"
+    )
+)
+def _fails(gh: FakeGitHub, times: str, read: str, minutes: str | None) -> None:
+    if minutes is not None:
+        gh.failing_until[READS[read]] = int(minutes) * 60.0
+    else:
+        gh.failing[READS[read]] = 1 if times == "the first" else 10**6
+
+
+@given(parsers.re(r"GitHub fails (?P<times>the first|every) read of PR #(?P<number>\d+)$"))
+def _fails_pr(gh: FakeGitHub, times: str, number: str) -> None:
+    gh.failing["state"] = 1 if times == "the first" else 10**6
+
+
+@given(parsers.parse("PR #{number:d}'s CI never started the macOS check, with no capacity notice"))
+def _pr_never_started(gh: FakeGitHub, number: int) -> None:
+    """The PR's run 50 (the fake's one run) ended failed, its macOS check never started."""
+    gh.open_pr(number, f"feat/{number}", title=f"PR {number}")
+    _never_started(gh)
+    gh.branch_runs[f"feat/{number}"] = [{"status": "completed", "conclusion": "failure", "databaseId": 50}]
+
+
+@when(parsers.parse("a failed check on PR #{number:d} is checked for a job GitHub never started"))
+def _checks_dropped(gh: FakeGitHub, outcome: Outcome, number: int) -> None:
+    pr = gh.prs[number]
+    try:
+        train.pr_dropped(pr.branch, pr.head)
+    except Stop as stop:
+        outcome.stop = stop
+
+
+@then("the PR's run was rerun once")
+def _pr_rerun(gh: FakeGitHub, outcome: Outcome) -> None:
+    assert outcome.stop is None, outcome.stop
+    assert len(gh.reruns) == 1, gh.reruns
+
+
+@then(parsers.parse('the train\'s stop reads "{text}"'))
+def _stop_reads(outcome: Outcome, text: str) -> None:
+    assert outcome.stop is not None and str(outcome.stop) == text, outcome.stop
+
+
+@given("main's CI canceled the macOS check once, noting only GitHub's long macOS queues")
+def _queue_notice_only(gh: FakeGitHub) -> None:
+    gh.attempts = [(green_run(no_runner(7)), "failure"), (green_run(), "success")]
+    gh.annotations[7] = [note for note in capacity_notes() if note["annotation_level"] == "notice"]
+
+
+@then("main's run was never rerun")
+def _never_rerun(gh: FakeGitHub) -> None:
+    assert gh.reruns == []
+
+
+@given(
+    parsers.re(r'a combined run was dispatched on "(?P<branch>[^"]+)"(?:, showing after (?P<seconds>\d+) seconds)?$')
+)
+def _dispatched(gh: FakeGitHub, branch: str, seconds: str | None) -> None:
+    gh.dispatch(branch)
+    if seconds is not None:
+        gh.dispatched[max(gh.dispatched)]["shows_at"] = float(seconds)
+
+
+@when(parsers.parse('the train looks for the combined run on "{branch}"'))
+def _finds_run(gh: FakeGitHub, outcome: Outcome, branch: str) -> None:
+    try:
+        outcome.found = train.GitHubBatch(dry_run=False).find_run(branch, H)
+    except Stop as stop:
+        outcome.stop = stop
+
+
+@then(parsers.parse("it finds run {run_id:d}"))
+def _finds_run_id(outcome: Outcome, run_id: int) -> None:
+    assert outcome.stop is None, outcome.stop
+    assert outcome.found is not None and outcome.found.get("databaseId") == run_id, outcome.found
+
+
+@then("it finds no run")
+def _finds_no_run(outcome: Outcome) -> None:
+    assert outcome.stop is None, outcome.stop
+    assert outcome.found is None, outcome.found
+
+
+CODERABBIT_CLEAN = (
+    "<!-- recent_review_status_start -->\n{none}\n<!-- recent_review_status_end -->\n"
+    '<!-- change_assessment_commit:"{sha}" -->'
+)
+REVIEWED = "c" * 40
+
+
+@given(parsers.parse("PR #{number:d} is open and ready, and CodeRabbit found nothing on its head"))
+def _coderabbit_clean(gh: FakeGitHub, number: int) -> None:
+    body = CODERABBIT_CLEAN.format(none=train.NO_FINDINGS, sha=REVIEWED)
+    gh.open_pr(number, f"feat/{number}", title=f"PR {number}", head=REVIEWED).comments.append(
+        {"author": {"login": train.CODERABBIT}, "body": body, "createdAt": "2026-12-16T13:00:00Z"}
+    )
+
+
+@when(parsers.parse("the train asks CodeRabbit to review PR #{number:d}'s head"))
+def _asks_coderabbit(gh: FakeGitHub, outcome: Outcome, number: int) -> None:
+    try:
+        train.await_coderabbit(number, gh.prs[number].head)
+    except Stop as stop:
+        outcome.stop = stop
+
+
+@then("CodeRabbit wasn't asked again")
+def _not_asked(gh: FakeGitHub) -> None:
+    assert not any(call[1:3] == ("pr", "comment") for call in gh.calls), gh.calls
 
 
 @given(parsers.parse('main\'s rules require only "{name}"'))

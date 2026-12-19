@@ -104,49 +104,49 @@ merge_train.open_pr.x_parse_args__mutmut_7 [9ebf692d4713] survived: argparse hel
 merge_train.open_pr.x_parse_args__mutmut_30 [eb09d01601fb] survived: argparse help text and formatter: output nobody asserts yet; #32
 merge_train.open_pr.x_parse_args__mutmut_32 [f288b2756d8b] survived: argparse help text and formatter: output nobody asserts yet; #32
 merge_train.open_pr.x_worktree__mutmut_3 [ec99e357dea6] survived: an absolute worktree path mutant no test tells apart yet; #33
-merge_train.train.x_await_coderabbit__mutmut_12 [5de586f6a0b1] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_13 [a07de15b39d7] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_14 [f073b7fdcedd] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_15 [d7d27b44f0d6] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_16 [742cad8b8715] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_17 [c973fc470e56] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_18 [6ff19079934e] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_19 [34724f12dd1f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_20 [08a5847f46e8] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_21 [13275df24551] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_22 [28649660b594] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_23 [296035c5bfb7] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_24 [55ca018a6db2] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_25 [26715fc84236] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_26 [d716157211fc] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_27 [5c746ba66467] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_28 [dc014722d170] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_29 [f0fb1daab00f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_30 [2cd371707710] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_31 [9035d83b9dc4] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_32 [286bb25a7e67] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_86 [9b89b9a7c439] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_87 [d4c1b6353f3c] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_88 [062a3b51a452] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_89 [5f7d871796b1] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_90 [0964e0c6b3e5] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_91 [1a39e42afb76] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_92 [1274ba51ceb6] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_93 [8d9a0d3c077f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_94 [7424a5561919] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_95 [06da027bc0ff] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_96 [8a9235a73647] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_97 [6d576275ae4a] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_98 [a7baece2ecc5] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_99 [8530f086b697] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_100 [a878016650b4] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_101 [2027c41876df] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_102 [a70b60374e2a] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_103 [cf4b02457b07] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_104 [ada3a602228b] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_105 [6ca9c37f9600] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_106 [8839ef22dc70] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
-merge_train.train.x_await_coderabbit__mutmut_127 [fdde0a6e5351] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_19 [5de586f6a0b1] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_20 [a07de15b39d7] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_21 [f073b7fdcedd] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_22 [d7d27b44f0d6] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_23 [742cad8b8715] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_24 [c973fc470e56] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_25 [6ff19079934e] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_26 [34724f12dd1f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_27 [08a5847f46e8] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_28 [13275df24551] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_29 [28649660b594] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_30 [296035c5bfb7] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_31 [55ca018a6db2] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_32 [26715fc84236] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_33 [d716157211fc] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_34 [5c746ba66467] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_35 [dc014722d170] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_36 [f0fb1daab00f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_37 [2cd371707710] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_38 [9035d83b9dc4] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_39 [286bb25a7e67] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_93 [9b89b9a7c439] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_94 [d4c1b6353f3c] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_95 [062a3b51a452] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_96 [5f7d871796b1] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_97 [0964e0c6b3e5] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_98 [1a39e42afb76] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_99 [1274ba51ceb6] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_100 [8d9a0d3c077f] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_101 [7424a5561919] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_102 [06da027bc0ff] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_103 [8a9235a73647] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_104 [6d576275ae4a] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_105 [a7baece2ecc5] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_106 [8530f086b697] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_107 [a878016650b4] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_108 [2027c41876df] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_109 [a70b60374e2a] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_110 [cf4b02457b07] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_111 [ada3a602228b] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_112 [6ca9c37f9600] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_113 [8839ef22dc70] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
+merge_train.train.x_await_coderabbit__mutmut_134 [fdde0a6e5351] no tests: no test drives the CodeRabbit wait (ask, poll, rate-limit retry) yet; #34
 merge_train.train.x_clean_up__mutmut_40 [83e8891a46e3] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_clean_up__mutmut_41 [3e77191cbb3f] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_clean_up__mutmut_42 [14df85e45ea2] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
@@ -160,14 +160,14 @@ merge_train.train.x_land__mutmut_155 [4d081005303b] survived: land's dropped-run
 merge_train.train.x_land__mutmut_244 [eda09b4f8b50] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_245 [ba6878739edc] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land__mutmut_247 [ea806ec73831] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_301 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_303 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_305 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_306 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_307 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_308 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_309 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_310 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_302 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_304 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_306 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_307 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_308 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_309 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_310 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_311 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land_one__mutmut_98 [a4115447a56c] survived: the after-merge receipt's fields aren't all asserted; #40
 merge_train.train.x_main__mutmut_1 [c729a2a087f1] no tests: the train's command line isn't tested in-process yet; #41
 merge_train.train.x_main__mutmut_2 [76a0d4259e92] no tests: the train's command line isn't tested in-process yet; #41
@@ -189,18 +189,6 @@ merge_train.train.x_merge_async__mutmut_60 [2786378cb864] no tests: no test driv
 merge_train.train.x_merge_async__mutmut_61 [758353a57a7f] no tests: no test drives the by-hand auto-merge path yet; #42
 merge_train.train.x_merge_async__mutmut_62 [f961e0eab7cf] no tests: no test drives the by-hand auto-merge path yet; #42
 merge_train.train.x_merge_async__mutmut_63 [9a6ce1eae6c3] no tests: no test drives the by-hand auto-merge path yet; #42
-merge_train.train.x_pr_dropped__mutmut_1 [a517ad6c51ae] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_9 [199e390a03bc] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_12 [ab85ae8e5ab9] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_13 [00325648013e] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_14 [45f1f6c82c47] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_15 [7e2327d73123] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_16 [6940d041efa2] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_17 [96d0c7f37bde] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_18 [c71db84e2c04] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_19 [2ea37bc3d434] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_20 [23df94a135b8] no tests: no test drives a PR run GitHub dropped yet; #43
-merge_train.train.x_pr_dropped__mutmut_21 [d5f640784973] no tests: no test drives a PR run GitHub dropped yet; #43
 merge_train.train.x_quick_ci_locked__mutmut_13 [17e7095ada75] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
 merge_train.train.x_quick_ci_locked__mutmut_14 [18bca3c373e4] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
 merge_train.train.x_quick_ci_locked__mutmut_15 [a124d649346c] survived: the quick gate's log redirection and failure summary text aren't asserted; #44
@@ -260,21 +248,21 @@ merge_train.train.x_run_batch__mutmut_175 [d211db4411b0] no tests: no test drive
 merge_train.train.x_run_batch__mutmut_176 [3412d9eb8209] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
 merge_train.train.xǁConflictǁ__init____mutmut_1 [08e6d3c97587] survived: the conflict's message text isn't asserted; #50
 merge_train.train.xǁGitHubBatchǁci__mutmut_70 [b7b2f9a76e4a] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_119 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_123 [446fe88ae707] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_124 [6dd63988bbde] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_125 [4d0a0bc94898] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_127 [0dad58e56099] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_128 [1e893b7124e9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_129 [58e55cd36bb5] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_130 [7eb304e17fe2] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_131 [1585355aceff] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_132 [6df4718c27c9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_133 [332ae448ed00] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_134 [cf3179089ebc] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_135 [75b4b937a7ad] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_136 [1dd1d652833c] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_137 [e5b4b0b56b22] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_121 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_125 [446fe88ae707] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_126 [6dd63988bbde] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_127 [4d0a0bc94898] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_129 [0dad58e56099] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_130 [1e893b7124e9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_131 [58e55cd36bb5] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_132 [7eb304e17fe2] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_133 [1585355aceff] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_134 [6df4718c27c9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_135 [332ae448ed00] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_136 [cf3179089ebc] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_137 [75b4b937a7ad] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_138 [1dd1d652833c] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_139 [e5b4b0b56b22] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁland_single__mutmut_4 [bb0601b89a4c] no tests: no test lands a single member through the batch ops yet; #52
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_1 [53a27ac894fb] no tests: no test reads a member's lanes through the changed-paths command yet; #53
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_2 [0a15f7e1956f] no tests: no test reads a member's lanes through the changed-paths command yet; #53
@@ -296,12 +284,12 @@ merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_17 [b5c2321de9c4] no test
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_18 [ed8088c9c355] no tests: no test reads a member's lanes through the changed-paths command yet; #53
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_19 [2a4c7609098f] no tests: no test reads a member's lanes through the changed-paths command yet; #53
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_20 [56e1b4a0dbea] no tests: no test reads a member's lanes through the changed-paths command yet; #53
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_19 [652af17b26c6] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_21 [31825804277c] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_22 [40482b4b79f0] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_23 [6c8d16eb593a] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_24 [37968fe3297a] survived: the dispatch-only filter on optional results isn't asserted; #54
-merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_25 [de54b06d7486] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_28 [652af17b26c6] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_30 [31825804277c] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_31 [40482b4b79f0] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_32 [6c8d16eb593a] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_33 [37968fe3297a] survived: the dispatch-only filter on optional results isn't asserted; #54
+merge_train.train.xǁGitHubBatchǁoptional_results__mutmut_34 [de54b06d7486] survived: the dispatch-only filter on optional results isn't asserted; #54
 merge_train.train.xǁListenerǁ__enter____mutmut_6 [eefce0e4ff53] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
 merge_train.train.xǁListenerǁ__enter____mutmut_8 [ba3d3bbd5184] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55
 merge_train.train.xǁListenerǁ__enter____mutmut_9 [cdf39eed0cf5] survived: the event listener's Popen arguments aren't asserted (gh event listen isn't faked); #55

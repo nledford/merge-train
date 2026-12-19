@@ -49,3 +49,22 @@ Feature: One train at a time
       | train       | work     |
       | q-a         | land q-a |
       | --batch 1 2 | batch    |
+
+  Scenario Outline: A train whose read of the open PRs keeps failing stops, naming the read, having touched nothing
+    The train's first read is of the open PRs, for an armed merge; until it
+    reads them it has touched nothing, a batch's or a single PR's.
+
+    Given GitHub fails every read of the open PRs
+    When a train runs "<train>" alone
+    Then the train stops, saying "couldn't read the open PRs for 15 min; the train touched no PR, branch or checkout"
+    And the train did no work
+
+    Examples:
+      | train       |
+      | q-a         |
+      | --batch 1 2 |
+
+  Scenario: A failed read of the open PRs is read again, and the train goes on
+    Given GitHub fails the first read of the open PRs
+    When a train runs "q-a" alone
+    Then the train goes on, through "land q-a"

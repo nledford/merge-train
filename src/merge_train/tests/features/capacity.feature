@@ -20,3 +20,12 @@ Feature: Runner capacity
     When PR #12 waits for main's CI
     Then main's run was rerun once, at once
     And the train stops with "rerun it by hand"
+
+  Scenario: A canceled job whose notes don't say no runner took it isn't rerun
+    GitHub's notice of long macOS queues comes with any macOS job; only the
+    failure "not acquired by Runner" says GitHub never started the job.
+
+    Given main's CI canceled the macOS check once, noting only GitHub's long macOS queues
+    When PR #12 waits for main's CI
+    Then main's run was never rerun
+    And the train stops with "main's CI on aaaaaaaaa hasn't finished after 90 min"

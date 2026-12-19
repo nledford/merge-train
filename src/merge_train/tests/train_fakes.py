@@ -174,6 +174,7 @@ class FakePR:
     draft: bool = False
     state: str = "OPEN"
     reviews: list[dict] = field(default_factory=list)
+    comments: list[dict] = field(default_factory=list)
     checks: list[dict] | None = None  # the head's check contexts; None: every required check passed
     auto_merge: bool = False
     merge_commit: str | None = None
@@ -214,12 +215,20 @@ class FakeGitHub:
         self.disarm_fails: set[int] = set()  # PRs whose `gh pr merge --disable-auto` GitHub refuses
         self.on_disarm: Callable[[FakeGitHub, int], None] = lambda gh, number: None  # at each turn-off
         # PRs whose `gh pr merge --auto` arms the merge, then fails: "timeout"
-        # (no answer in time) or "error" (a non-zero exit); "refused" arms nothing
+        # (no answer in time) or "error" (a non-zero exit); "refused" arms
+        # nothing; "timeout-merged" merges at once, "timeout-unarmed" does
+        # nothing, each then giving no answer in time
         self.arm_fails: dict[int, str] = {}
         self.unreadable: set[int] = set()  # PRs whose `gh pr view <number>` fails
         # Reads GitHub fails, by kind, each with the failures left: "branch"
-        # (a branch's open PRs), "rules" (main's rules), "state" (PR_STATE).
+        # (a branch's open PRs), "rules" (main's rules), "state" (PR_STATE),
+        # "view" (`gh pr view <number>`), "open" (every open PR), "runs" (`gh
+        # run list`), "jobs" (a run's jobs), "annotations" (a job's).
         self.failing: dict[str, int] = {}
+        # Reads GitHub fails, by kind, until the clock's seconds given.
+        self.failing_until: dict[str, float] = {}
+        # A PR branch's `gh run list` answer (main's and dispatched runs aside)
+        self.branch_runs: dict[str, list[dict]] = {}
         # PRs whose REST merge gives no answer: (reads of the PR until it
         # settles, then "MERGED" or "CLOSED"; None: it never settles)
         self.unanswered: dict[int, tuple[int, str | None]] = {}
@@ -318,7 +327,7 @@ class FakeGitHub:
             "headRefOid": self.head(pr),
             "mergeCommit": {"oid": pr.merge_commit} if pr.merge_commit else None,
             "reviews": {"nodes": pr.reviews},
-            "comments": {"nodes": []},
+            "comments": {"nodes": pr.comments},
             "commits": self.rollup(pr, fields),
         }
 
@@ -360,7 +369,7 @@ class FakeGitHub:
         left = self.failing.get(kind, 0)
         if left:
             self.failing[kind] = left - 1
-        return left > 0
+        return left > 0 or self.clock.monotonic() < self.failing_until.get(kind, float("-inf"))
 
     # --- git, as GitHub does it -------------------------------------------------
 
@@ -575,6 +584,8 @@ class FakeGitHub:
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
                 return BAD_GATEWAY if self.fails("rules") else self.rules
             case ("api", path) if "/actions/runs/" in path and path.split("&")[0].endswith("/jobs?per_page=100"):
+                if self.fails("jobs"):
+                    return BAD_GATEWAY
                 run_id = int(path.split("/")[-2])
                 if run_id in self.dispatched:
                     jobs = self.dispatched[run_id]["jobs"]
@@ -586,13 +597,24 @@ class FakeGitHub:
             case ("api", path) if path.endswith("/annotations"):
                 job_id = int(path.split("/")[-2])
                 self.annotations_read.append(job_id)
+                if self.fails("annotations"):
+                    return BAD_GATEWAY
                 return self.annotations.get(job_id, [])
             case ("run", "list", *rest):
+                if self.fails("runs"):
+                    return BAD_GATEWAY
                 if self.flag(rest, "--workflow") != train.CONFIG.workflow:
                     return []
                 if self.flag(rest, "--event") == "workflow_dispatch":
                     branch = self.flag(rest, "--branch")
-                    return [r for r in self.dispatched.values() if branch in {None, r["headBranch"]}]
+                    now = self.clock.monotonic()
+                    return [
+                        r
+                        for r in self.dispatched.values()
+                        if branch in {None, r["headBranch"]} and r.get("shows_at", 0.0) <= now
+                    ]
+                if self.flag(rest, "--branch") in self.branch_runs:
+                    return self.branch_runs[self.flag(rest, "--branch") or ""]
                 if self.flag(rest, "--branch") != train.MAIN or not self.on_main(self.flag(rest, "--commit")):
                     return []
                 _, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]
@@ -618,12 +640,12 @@ class FakeGitHub:
                 return self.dispatch(self.flag(rest, "--ref") or "")
             case ("pr", "view", number, *_) if number.isdigit():
                 pr = self.prs.get(int(number))
-                if pr is None or pr.number in self.unreadable:
+                if pr is None or pr.number in self.unreadable or self.fails("view"):
                     return None
                 return {"number": pr.number, "state": pr.state, "autoMergeRequest": self.listed(pr)["autoMergeRequest"]}
             case ("pr", "list", *rest):
                 head = self.flag(rest, "--head")
-                if head is not None and self.fails("branch"):
+                if self.fails("branch" if head is not None else "open"):
                     return BAD_GATEWAY
                 return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN" and head in {None, pr.branch}]
             case ("pr", "checks", number, *rest):
@@ -648,8 +670,10 @@ class FakeGitHub:
                         ("gh",), 1, "", "GraphQL: Head branch was modified. Review and try the merge again."
                     )
                 fails = self.arm_fails.get(pr.number)
-                pr.auto_merge = fails != "refused"
-                if fails == "timeout":
+                pr.auto_merge = fails not in {"refused", "timeout-unarmed", "timeout-merged"}
+                if fails == "timeout-merged":
+                    self.squash(pr, expected, pr.title)
+                if fails in {"timeout", "timeout-merged", "timeout-unarmed"}:
                     raise subprocess.TimeoutExpired(("gh", "pr", "merge"), train.GH_TIMEOUT_S)
                 if fails is not None:
                     return subprocess.CompletedProcess(("gh",), 1, "", "HTTP 502: Bad Gateway")

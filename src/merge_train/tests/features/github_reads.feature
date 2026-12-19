@@ -64,3 +64,106 @@ Feature: A failed GitHub read is never an answer
     Then the required checks are the configured list
     And the train says "the rules API gave no required checks; using"
     And GitHub read main's rules once
+
+  Scenario: A failed read of the jobs of main's failed run is read again, and the jobs decide
+    Only the required checks gate: a run that failed in an optional job alone
+    doesn't hold the train, so a failed read of its jobs is no red main.
+
+    Given main's CI on the tested commit failed only in the optional job "Service managers (launchd)"
+    And GitHub fails the first read of the run's jobs
+    When PR #12 waits for main's CI
+    Then the wait ends
+    And the train says "couldn't read the jobs of run 50; retrying"
+
+  Scenario: A read of the jobs of main's failed run that keeps failing stops the train, naming the read
+    Given main's CI on the tested commit failed only in the optional job "Service managers (launchd)"
+    And GitHub fails every read of the run's jobs
+    When PR #12 waits for main's CI
+    Then the train's stop reads "couldn't read the jobs of run 50 for 15 min"
+
+  Scenario: A failed read of a job's annotations is read again, and a capacity drop waits out its backoff
+    Given main's CI canceled the macOS check once for want of a runner
+    And GitHub fails the first read of the jobs' annotations
+    When PR #12 waits for main's CI
+    Then main's run was rerun once, after at least 5 minutes
+
+  Scenario: A read of a job's annotations that keeps failing stops the train, naming the read
+    Given main's CI canceled the macOS check once for want of a runner
+    And GitHub fails every read of the jobs' annotations
+    When PR #12 waits for main's CI
+    Then the train's stop reads "couldn't read the annotations of job 7 for 15 min"
+    And main's run was never rerun
+
+  Scenario: A failed read of a PR's CI runs is read again, and a job GitHub never started is rerun
+    Given PR #7's CI never started the macOS check, with no capacity notice
+    And GitHub fails the first read of the CI runs
+    When a failed check on PR #7 is checked for a job GitHub never started
+    Then the PR's run was rerun once
+    And the train says "couldn't read the CI runs of feat/7; retrying"
+
+  Scenario: A read of a PR's CI runs that keeps failing stops the train, naming the read
+    Given PR #7's CI never started the macOS check, with no capacity notice
+    And GitHub fails every read of the CI runs
+    When a failed check on PR #7 is checked for a job GitHub never started
+    Then the train's stop reads "couldn't read the CI runs of feat/7 for 15 min"
+    And main's run was never rerun
+
+  Scenario: A read of a PR's jobs that keeps failing stops the train, naming the read
+    Given PR #7's CI never started the macOS check, with no capacity notice
+    And GitHub fails every read of the run's jobs
+    When a failed check on PR #7 is checked for a job GitHub never started
+    Then the train's stop reads "couldn't read the jobs of run 50 for 15 min"
+
+  Scenario: Reads of the dispatched runs that fail past the wait for a run are no "no run showed"
+    Given a combined run was dispatched on "train/x"
+    And GitHub fails every read of the CI runs for 6 minutes
+    When the train looks for the combined run on "train/x"
+    Then it finds run 100
+
+  Scenario: Reads of the dispatched runs that keep failing stop the train, naming the read
+    Given a combined run was dispatched on "train/x"
+    And GitHub fails every read of the CI runs
+    When the train looks for the combined run on "train/x"
+    Then the train stops with "couldn't read the CI runs of train/x for 15 min"
+
+  Scenario: Only GitHub's answer says no dispatched run showed
+    Given a combined run was dispatched on "train/y"
+    When the train looks for the combined run on "train/x"
+    Then it finds no run
+
+  Scenario: A dispatched run that shows only after the 5 minutes' wait for it is no run
+    Given a combined run was dispatched on "train/x", showing after 305 seconds
+    When the train looks for the combined run on "train/x"
+    Then it finds no run
+
+  Scenario: A failed read before asking CodeRabbit is read again, and its review of the tested head stands
+    Given PR #7 is open and ready, and CodeRabbit found nothing on its head
+    And GitHub fails the first read of PR #7
+    When the train asks CodeRabbit to review PR #7's head
+    Then CodeRabbit wasn't asked again
+    And the train says "#7 CodeRabbit already found nothing on ccccccccc"
+
+  Scenario: A read before asking CodeRabbit that keeps failing stops the train, naming the read
+    Given PR #7 is open and ready, and CodeRabbit found nothing on its head
+    And GitHub fails every read of PR #7
+    When the train asks CodeRabbit to review PR #7's head
+    Then the train stops with "couldn't read #7 for 15 min; auto-merge not turned on"
+    And CodeRabbit wasn't asked again
+
+  Scenario: A failed read of the open PRs is read again before a parked PR is taken
+    Given the slot limit is 4
+    And 3 counted PRs are open
+    And PR #7 is open and parked
+    And GitHub fails the first read of the open PRs
+    When the train takes PR #7
+    Then PR #7 is no longer parked
+    And the train says "couldn't read the open PRs; retrying"
+
+  Scenario: A read of the open PRs that keeps failing leaves a parked PR parked, naming the read
+    Given the slot limit is 4
+    And 3 counted PRs are open
+    And PR #7 is open and parked
+    And GitHub fails every read of the open PRs
+    When the train takes PR #7
+    Then the train stops with "couldn't read the open PRs for 15 min; #7 stays parked"
+    And PR #7 is still parked

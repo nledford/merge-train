@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from train_fakes import FakeGitHub, FakePR, passed_checks
+from train_fakes import FakeGitHub, FakePR, green_run, job, passed_checks
 
 from merge_train import train
 from merge_train.train import GitHubBatch, Member, Receipt, Stop, land, land_batch
@@ -522,15 +522,77 @@ def test_a_pr_that_merges_as_the_train_stops_gets_no_warning(world: World) -> No
     assert not any(line.startswith("WARNING") or "auto-merge turned off" in line for line in world.gh.said)
 
 
-@pytest.mark.parametrize("fails", ["timeout", "error"])
-def test_a_merge_armed_by_a_call_that_then_fails_is_turned_off(world: World, fails: str) -> None:
-    """GitHub armed the merge, and the train's call still failed: no answer
-    in time, or a non-zero exit."""
+def test_a_merge_armed_by_a_call_that_then_fails_is_turned_off(world: World) -> None:
+    """GitHub armed the merge, and the train's call still failed with a non-zero exit."""
     world.pr(7, "a", "a.txt", "A\n")
-    world.gh.arm_fails[7] = fails
+    world.gh.arm_fails[7] = "error"
     assert train.main(["a"]) == 1
     assert disarmed(world)
     assert "#7: auto-merge turned off" in world.gh.said
+
+
+NO_ANSWER = f"#7: `gh pr merge --auto` gave no answer in {train.GH_TIMEOUT_S:g} s"
+
+
+def test_a_merge_armed_by_a_call_with_no_answer_is_waited_for_and_lands(world: World) -> None:
+    """The PR, read again after the call gave no answer, has its merge armed:
+    the train waits for the merge as if the call had answered."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "timeout"
+    assert train.main(["a"]) == 0
+    assert world.gh.prs[7].state == "MERGED"
+    assert f"{NO_ANSWER}; GitHub armed its merge, so the train waits for it" in world.gh.said
+    assert "#7 merged; main holds the tested tree" in world.gh.said
+    assert DISARM not in world.gh.calls
+    assert not wt.exists()
+
+
+def test_a_pr_merged_by_a_call_with_no_answer_goes_on_once_mains_tree_is_checked(world: World) -> None:
+    """Ladderback #2531, 2026-12-19: GitHub merged the PR at once and the
+    call gave no answer in time; the train goes on as for any merge."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "timeout-merged"
+    assert train.main(["a"]) == 0
+    assert f"{NO_ANSWER}; GitHub had already merged it" in world.gh.said
+    assert "#7 merged; main holds the tested tree" in world.gh.said
+    assert DISARM not in world.gh.calls
+    assert not wt.exists()
+
+
+def test_a_pr_merged_by_a_call_with_no_answer_still_has_mains_tree_checked(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "timeout-merged"
+    world.gh.tamper.add(7)
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, "#7 merged, but main's tree differs from the tested one; check before the next")
+
+
+def test_a_pr_neither_merged_nor_armed_after_a_call_with_no_answer_stops_naming_the_read(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "timeout-unarmed"
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, f"{NO_ANSWER}, and #7, read again, is neither merged nor armed")
+    assert (world.gh.prs[7].state, world.gh.prs[7].auto_merge) == ("OPEN", False)
+
+
+def test_a_failed_read_after_a_call_with_no_answer_is_read_again(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "timeout"
+    world.gh.failing["view"] = 1
+    assert train.main(["a"]) == 0
+    assert "couldn't read #7's merge; retrying" in world.gh.said
+    assert world.gh.prs[7].state == "MERGED"
+
+
+def test_a_read_after_a_call_with_no_answer_that_keeps_failing_stops_naming_it(world: World) -> None:
+    """The merge may be armed: the stop names the read, and the train turns
+    the merge off on its way out."""
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "timeout"
+    world.gh.failing["view"] = 10**6
+    assert train.main(["a"]) == 1
+    assert f"STOP: {NO_ANSWER}, and couldn't read #7's merge for 15 min" in world.gh.said
+    assert DISARM in world.gh.calls
 
 
 def test_turning_off_a_merge_github_never_armed_is_harmless(world: World) -> None:
@@ -567,6 +629,72 @@ def batch(world: World, numbers: list[int]) -> tuple[Receipt, GitHubBatch]:
     finally:
         ops.close(receipt)
     return receipt, ops
+
+
+UNREADABLE = {"failed": [], "unfinished": ["(jobs unreadable)"]}
+NOTHING_RED = "; nothing was counted as red"
+
+
+def unreadable_after_merges(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every read of a run's jobs fails from the first merge on."""
+    merge = GitHubBatch.merge
+
+    def merge_then_fail(ops: GitHubBatch, member: Member) -> str:
+        world.gh.failing["jobs"] = 10**6
+        return merge(ops, member)
+
+    monkeypatch.setattr(GitHubBatch, "merge", merge_then_fail)
+
+
+def test_a_landed_batch_whose_optional_jobs_cant_be_read_is_landed_and_the_singles_go_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The optional jobs, read after the merges, decide nothing: a read of
+    them that keeps failing is the receipt's "(jobs unreadable)", no stop."""
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.pr(3, "c", "c.txt", "C\n", draft=False)
+    unreadable_after_merges(world, monkeypatch)
+    receipt = Receipt(world.base / "receipt.json", {})
+    ops = GitHubBatch(dry_run=False)
+    try:
+        land_batch([world.member(1), world.member(2)], [world.member(3)], ops, receipt)
+    finally:
+        ops.close(receipt)
+    data = json.loads(receipt.path.read_text())
+    assert data["outcome"] == "landed"
+    assert data["optional"] == {"run_id": 100, **UNREADABLE}
+    assert [world.gh.prs[n].state for n in (1, 2, 3)] == ["MERGED"] * 3
+
+
+def test_a_bisect_whose_optional_jobs_cant_be_read_still_names_the_culprit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+
+    def first_run_red(gh: FakeGitHub, run: dict) -> None:
+        if run["databaseId"] == 100:
+            run["conclusion"] = "failure"
+            run["jobs"] = green_run(job("Check (ubuntu-latest)", conclusion="failure"))
+
+    world.gh.on_dispatch = first_run_red
+    unreadable_after_merges(world, monkeypatch)
+    with pytest.raises(Stop, match=r"^#2 fails, alone or with #1, which passed alone and merged"):
+        batch(world, [1, 2])
+    assert world.gh.prs[1].state == "MERGED"
+    data = json.loads((world.base / "receipt.json").read_text())
+    assert (data["outcome"], data["optional"]) == ("red", {"run_id": 101, **UNREADABLE})
+
+
+def test_a_batch_runs_jobs_read_that_keeps_failing_stops_saying_nothing_was_counted_as_red(world: World) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    world.gh.failing["jobs"] = 10**6
+    with pytest.raises(Stop) as stop:
+        batch(world, [1, 2])
+    assert str(stop.value) == f"couldn't read the jobs of run 100 for 15 min{NOTHING_RED}"
+    assert world.gh.prs[1].state == world.gh.prs[2].state == "OPEN"
 
 
 def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(

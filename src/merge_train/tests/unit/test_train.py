@@ -1206,9 +1206,9 @@ def test_optional_jobs_summarize_failures_and_unfinished_jobs(monkeypatch: pytes
         },
         {"name": "Optional queued", "status": "queued", "conclusion": ""},
     ]
-    monkeypatch.setattr(train, "read_jobs", lambda run, required: (jobs, train.JobsVerdict(MainCI.GREEN)))
+    monkeypatch.setattr(train, "read_jobs", lambda run, required, **_: (jobs, train.JobsVerdict(MainCI.GREEN)))
     monkeypatch.setattr(train, "OPTIONAL_WAIT_S", 0)
-    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 1.0)).__next__)
+    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 0.0, 1.0)).__next__)
     result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch")
 
     summary = train.GitHubBatch(dry_run=False).optional_results(result)
@@ -1216,15 +1216,35 @@ def test_optional_jobs_summarize_failures_and_unfinished_jobs(monkeypatch: pytes
     assert summary == {"run_id": 7, "failed": ["Optional failure"], "unfinished": ["Optional queued"]}
 
 
-def test_optional_jobs_report_unreadable_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(train, "read_jobs", lambda run, required: None)
-    monkeypatch.setattr(train, "OPTIONAL_WAIT_S", 0)
-    monkeypatch.setattr(train.time, "monotonic", iter((0.0, 1.0)).__next__)
-    result = CIResult(CIVerdict.GREEN, run_id=7, branch="train/branch")
+def test_optional_jobs_that_cant_be_read_are_unreadable_by_the_end_of_their_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read after the batch merged, they decide nothing: a read that keeps
+    failing ends in the summary, no stop, once the optional jobs' wait is up."""
+    gh = FakeGitHub(monkeypatch)
+    gh.dispatch("train/branch")
+    gh.failing["jobs"] = 10**6
+    gh.clock.sleep(600)  # the train ran a while before
+    result = CIResult(CIVerdict.GREEN, run_id=100, branch="train/branch")
 
     summary = train.GitHubBatch(dry_run=False).optional_results(result)
 
-    assert summary == {"run_id": 7, "failed": [], "unfinished": ["(jobs unreadable)"]}
+    assert summary == {"run_id": 100, "failed": [], "unfinished": ["(jobs unreadable)"]}
+    waited = gh.clock.monotonic() - 600
+    assert train.OPTIONAL_WAIT_S < waited <= train.OPTIONAL_WAIT_S + train.READ_RETRY_S
+
+
+def test_a_dispatched_run_read_as_no_object_gives_no_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An answer of the wrong shape for the run is read as no verdict yet, never as jobs."""
+    ops = train.GitHubBatch(dry_run=False)
+    monkeypatch.setattr(ops, "new_branch", lambda: "train/x")
+    monkeypatch.setattr(ops, "find_run", lambda branch, commit: {"databaseId": 7})
+    monkeypatch.setattr(train, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(train, "git", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(train, "read_retrying", lambda what, read: ["not a run"])
+    monkeypatch.setattr(train, "CI_REPORT_S", 0)
+    result = ops.ci(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
+    assert (result.verdict, result.why) == (CIVerdict.ABANDONED, "no verdict in 0 h")
 
 
 @pytest.mark.parametrize(
@@ -1291,7 +1311,7 @@ def test_batch_ci_results_preserve_each_verdict_and_accounting(
         }
     ]
     monkeypatch.setattr(train, "read_retrying", lambda what, read: {"status": view_status})
-    monkeypatch.setattr(train, "read_jobs", lambda run, required: (jobs, jobs_verdict))
+    monkeypatch.setattr(train, "read_jobs", lambda run, required, **_: (jobs, jobs_verdict))
     monkeypatch.setattr(train, "CI_REPORT_S", 60)
     monkeypatch.setattr(train, "watch", lambda: None)
     monkeypatch.setattr(train.time, "sleep", lambda _: None)
@@ -1328,7 +1348,7 @@ def test_batch_ci_is_abandoned_when_no_verdict_arrives_in_time(monkeypatch: pyte
     monkeypatch.setattr(
         train,
         "read_jobs",
-        lambda run, required: (jobs, train.JobsVerdict(MainCI.PENDING)),
+        lambda run, required, **_: (jobs, train.JobsVerdict(MainCI.PENDING)),
     )
     monkeypatch.setattr(train, "CI_REPORT_S", 7200)
     monkeypatch.setattr(train.time, "monotonic", iter((0.0, 7201.0)).__next__)
@@ -1951,7 +1971,7 @@ def test_batch_ci_with_unreadable_jobs_is_abandoned_at_the_deadline(monkeypatch:
         lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "", ""),
     )
     monkeypatch.setattr(train, "read_retrying", lambda what, read: {"status": "in_progress"})
-    monkeypatch.setattr(train, "read_jobs", lambda run, required: None)
+    monkeypatch.setattr(train, "read_jobs", lambda run, required, **_: None)
     monkeypatch.setattr(train, "CI_REPORT_S", 0)
     result = ops.ci(Built("base", (("commit", "tree"),)), [Member(1, "title", H, "feature")])
     assert result.verdict is CIVerdict.ABANDONED
@@ -2058,6 +2078,51 @@ def test_the_combined_build_squashes_each_pr_and_stops_at_a_conflict(
 
 
 SHA = "a" * 40
+
+
+def test_a_batch_waiting_on_mains_ci_says_nothing_was_counted_as_red_when_its_jobs_cant_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub(monkeypatch, [(_green_run(_job("Service managers (launchd)", conclusion="failure")), "failure")])
+    gh.failing["jobs"] = 10**6
+    with pytest.raises(Stop) as stop:
+        train.GitHubBatch(dry_run=False).await_main(SHA, 12)
+    assert str(stop.value) == "couldn't read the jobs of run 50 for 15 min; nothing was counted as red"
+
+
+def test_a_batch_waiting_on_mains_ci_names_the_pr_it_waits_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.main_ready_at = 60.0
+    train.GitHubBatch(dry_run=False).await_main(SHA, 12)
+    assert f"#12 waits for main's CI on {SHA[:9]}" in gh.said
+
+
+def test_an_annotations_answer_that_isnt_a_list_is_read_again_not_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's error object where a job's annotations belong is no "no
+    notice": read again, the notice makes the drop a capacity one."""
+    gh = FakeGitHub(monkeypatch)
+    notes = iter([{"message": "Server Error"}, _capacity_notes()])
+
+    def answer(*args: str) -> object:
+        if args[-1].endswith("/annotations"):
+            return next(notes)
+        return {"jobs": _green_run(_no_runner(7))}
+
+    monkeypatch.setattr(train, "gh_json", answer)
+    got = train.read_jobs({"databaseId": 50}, REQUIRED_FALLBACK, then="")
+    assert got is not None
+    assert got[1].capacity == ((CHECK_MAC, "macos-latest"),)
+    assert gh.said == ["couldn't read the annotations of job 7; retrying"]
+
+
+def test_a_pr_runs_answer_that_isnt_a_list_is_read_again_not_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    answers = iter([{"message": "Server Error"}, []])
+    monkeypatch.setattr(train, "gh_json", lambda *args: next(answers))
+    assert train.pr_dropped("feat/7", SHA) is None
+    assert gh.said == ["couldn't read the CI runs of feat/7; retrying"]
+    with pytest.raises(StopIteration):
+        next(answers)
 
 
 def test_no_runner_capacity_reruns_after_a_backoff_and_goes_on_once_it_passes(
@@ -2376,3 +2441,26 @@ def test_an_unanswered_merge_reads_the_pr_once_more_at_the_bound(monkeypatch: py
     with pytest.raises(train.MergeUnknown):
         train.unanswered_merge(1)
     assert clock.monotonic() == train.MERGE_ANSWER_S
+
+
+def test_a_runs_answer_that_isnt_a_list_is_read_again_not_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's error object, printed where a list of runs belongs, is no answer."""
+    gh = FakeGitHub(monkeypatch)
+    run = {"databaseId": 100, "headSha": H}
+    answers = iter([{"message": "Server Error"}, [run]])
+    monkeypatch.setattr(train, "gh_json", lambda *args: next(answers))
+    assert train.GitHubBatch(dry_run=False).find_run("train/x", H) == run
+    assert gh.said == ["couldn't read the CI runs of train/x; retrying"]
+
+
+def test_a_pr_answer_that_isnt_an_object_is_read_again_after_a_merge_call_gave_no_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    answers = iter([["not a PR"], {"state": "MERGED", "autoMergeRequest": None}])
+    monkeypatch.setattr(train, "gh_json", lambda *args: next(answers))
+    assert train.unanswered_arm(7).returncode == 0
+    assert gh.said == [
+        "couldn't read #7's merge; retrying",
+        f"#7: `gh pr merge --auto` gave no answer in {train.GH_TIMEOUT_S:g} s; GitHub had already merged it",
+    ]
