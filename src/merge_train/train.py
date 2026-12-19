@@ -1367,6 +1367,10 @@ def pr_dropped(branch: str, tested: str) -> float | None:
     return rerun_dropped(newest, jobs, tested)
 
 
+def pr_for(name: str, branch: str) -> dict:
+    raise NotImplementedError
+
+
 def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     wt = WORKTREES / name
     if not wt.is_dir():

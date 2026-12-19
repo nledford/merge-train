@@ -46,6 +46,8 @@ class Outcome:
     receipt: Receipt | None = None
     local_failure: bool = False
     main_conflicts: set[int] = field(default_factory=set)
+    found: dict | None = None
+    required: frozenset[str] | None = None
 
 
 @pytest.fixture
@@ -611,6 +613,87 @@ def _touched_nothing(trains: Trains, gh: FakeGitHub) -> None:
     assert trains.first_work == []
     assert [call[1:3] for call in gh.calls] == [("pr", "list")]
     assert all(pr.auto_merge for pr in gh.prs.values())
+
+
+# --- GitHub's reads ----------------------------------------------------------------
+
+READS = {"the branch's PRs": "branch", "main's rules": "rules"}
+
+
+def read_calls(gh: FakeGitHub, read: str) -> list[tuple[str, ...]]:
+    if READS[read] == "rules":
+        rules = f"repos/{train.CONFIG.repo}/rules/branches/{train.MAIN}"
+        return [call for call in gh.calls if call[1:3] == ("api", rules)]
+    return [call for call in gh.calls if call[1:3] == ("pr", "list") and "--head" in call]
+
+
+@given(parsers.parse('PR #{number:d} is open from the branch "{branch}"'))
+def _open_from(gh: FakeGitHub, number: int, branch: str) -> None:
+    gh.open_pr(number, branch, title=f"PR {number}")
+
+
+@given(parsers.re(r"GitHub fails (?P<times>the first|every) read of (?P<read>the branch's PRs|main's rules)"))
+def _fails(gh: FakeGitHub, times: str, read: str) -> None:
+    gh.failing[READS[read]] = 1 if times == "the first" else 10**6
+
+
+@given(parsers.parse('main\'s rules require only "{name}"'))
+def _rules_require(gh: FakeGitHub, name: str) -> None:
+    gh.rules = [
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": name}]}},
+    ]
+
+
+@given("main's rules require no check")
+def _rules_require_none(gh: FakeGitHub) -> None:
+    gh.rules = [{"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}}]
+
+
+@when(parsers.parse('the train looks for the open PR of "{branch}"'))
+def _looks_for(gh: FakeGitHub, outcome: Outcome, branch: str) -> None:
+    try:
+        outcome.found = train.pr_for(branch, branch)
+    except Stop as stop:
+        outcome.stop = stop
+
+
+@when(parsers.re(r"the train reads main's required checks(?P<twice> twice)?"))
+def _reads_required(gh: FakeGitHub, outcome: Outcome, twice: str | None) -> None:
+    try:
+        for _ in range(2 if twice else 1):
+            outcome.required = train.required_names()
+    except Stop as stop:
+        outcome.stop = stop
+
+
+@when("GitHub answers again and the train reads main's required checks")
+def _answers_again(gh: FakeGitHub, outcome: Outcome) -> None:
+    gh.failing.clear()
+    outcome.stop = None
+    outcome.required = train.required_names()
+
+
+@then(parsers.parse("it finds PR #{number:d}"))
+def _finds(outcome: Outcome, number: int) -> None:
+    assert outcome.stop is None, outcome.stop
+    assert outcome.found is not None and outcome.found.get("number") == number, outcome.found
+
+
+@then(parsers.re(r"GitHub read (?P<read>the branch's PRs|main's rules) (?P<count>once|twice)"))
+def _read_count(gh: FakeGitHub, read: str, count: str) -> None:
+    assert len(read_calls(gh, read)) == {"once": 1, "twice": 2}[count], gh.calls
+
+
+@then(parsers.parse('the required checks are "{names}"'))
+def _required_are(outcome: Outcome, names: str) -> None:
+    assert outcome.stop is None, outcome.stop
+    assert outcome.required == frozenset(names.split(", "))
+
+
+@then("the required checks are the configured list")
+def _required_fallback(outcome: Outcome) -> None:
+    assert outcome.stop is None, outcome.stop
+    assert outcome.required == train.REQUIRED_FALLBACK
 
 
 # --- shared ----------------------------------------------------------------------

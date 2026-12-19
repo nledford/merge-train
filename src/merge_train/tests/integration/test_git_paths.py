@@ -122,6 +122,72 @@ def test_a_pr_behind_main_is_rebased_pushed_merged_and_checked_against_mains_tre
     assert "feat/a" not in git(world.origin, "branch", "--format=%(refname:short)").split()
 
 
+def test_a_failed_read_of_the_branchs_pr_is_read_again_and_the_pr_lands(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.failing["branch"] = 1
+    land("a", ask_coderabbit=False)
+    assert world.gh.prs[7].state == "MERGED"
+    assert "couldn't read the open PR for feat/a; retrying" in world.gh.said
+
+
+@pytest.mark.parametrize(
+    ("read", "named"), [("branch", "the open PR for feat/a"), ("rules", "main's rules")], ids=["branch", "rules"]
+)
+def test_a_read_that_keeps_failing_stops_the_train_with_nothing_armed(world: World, read: str, named: str) -> None:
+    """A failed read of the branch's PR is no "no open PR", and one of main's
+    rules no "require the configured checks": each stops the train, naming
+    the read, before the PR is marked ready or its merge armed."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    head = git(wt, "rev-parse", "HEAD")
+    world.gh.failing[read] = 10**6
+    with pytest.raises(Stop, match=f"couldn't read {named} for 15 min"):
+        land("a", ask_coderabbit=False)
+    assert not any(call[1:3] in {("pr", "ready"), ("pr", "merge")} for call in world.gh.calls)
+    assert train._armed == set()
+    assert world.gh.prs[7].state == "OPEN"
+    assert world.gh.origin_tip("feat/a") == head
+
+
+def test_a_failed_read_before_the_merge_is_armed_never_skips_review_findings(world: World) -> None:
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    tested = git(wt, "rev-parse", "HEAD")
+    world.gh.prs[7].reviews.append(
+        {"author": {"login": "reviewer"}, "state": "CHANGES_REQUESTED", "body": "", "commit": {"oid": tested}}
+    )
+    world.gh.failing["state"] = 1
+    with pytest.raises(Stop) as stopped:
+        land("a", ask_coderabbit=False)
+    assert str(stopped.value) == f"#7: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on"
+    assert "couldn't read #7; retrying" in world.gh.said
+    assert not any(call[1:3] == ("pr", "merge") for call in world.gh.calls)
+    assert world.gh.prs[7].state == "OPEN"
+
+
+def test_a_failed_read_of_the_merged_pr_is_read_again_not_called_a_different_tree(world: World) -> None:
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    tripped: list[int] = []
+
+    def fail_once_merged(gh: FakeGitHub, number: int) -> None:
+        if gh.prs[number].state == "MERGED" and not tripped:
+            tripped.append(number)
+            gh.failing["state"] = 1
+
+    world.gh.on_read = fail_once_merged
+    land("a", ask_coderabbit=False)
+    assert tripped == [7]
+    assert "couldn't read #7; retrying" in world.gh.said
+    assert "#7 merged; main holds the tested tree" in world.gh.said
+    assert not wt.exists()
+
+
+def test_a_branch_whose_pr_is_closed_has_no_open_pr(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.prs[7].state = "CLOSED"
+    with pytest.raises(Stop) as stopped:
+        land("a", ask_coderabbit=False)
+    assert str(stopped.value) == "a: no open PR for feat/a"
+
+
 def test_a_rebase_conflict_stops_with_the_branch_left_as_it_was(world: World) -> None:
     wt = world.pr(7, "a", "f.txt", "uno\ntwo\n")
     head = git(wt, "rev-parse", "HEAD")

@@ -2033,10 +2033,50 @@ def test_required_names_takes_the_rules_when_they_name_checks(monkeypatch: pytes
     assert (train.required_names(), said) == (frozenset({"Lint"}), [])
 
 
+def test_required_names_reads_again_until_github_answers_with_a_list_of_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read (None) and an answer that isn't a list of rules are no
+    answer: neither puts the configured list in force, and neither is kept."""
+    rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Lint"}]}}]
+    answers = iter([None, {"message": "Server Error"}, rules])
+    asked: list[tuple[str, ...]] = []
+    monkeypatch.setattr(train, "say", lambda text: None)
+    monkeypatch.setattr(train, "READ_RETRY_S", 0)
+    monkeypatch.setattr(train, "_required", None)
+    monkeypatch.setattr(train, "gh_json", lambda *args: asked.append(args) or next(answers))
+    assert train.required_names() == frozenset({"Lint"})
+    assert train.required_names() == frozenset({"Lint"})
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [None, {"number": 7}, [7], [{"number": "7"}], [{"number": 7}, {"title": "no number"}]],
+    ids=["failed", "not a list", "not a PR", "number not a number", "one without a number"],
+)
+def test_a_branchs_prs_are_unread_unless_github_lists_prs_with_numbers(
+    monkeypatch: pytest.MonkeyPatch, answer: object
+) -> None:
+    monkeypatch.setattr(train, "gh_json", lambda *args: answer)
+    assert train.branch_prs("feat/a") is None
+
+
+def test_a_batch_stops_naming_mains_rules_when_their_read_keeps_failing(
+    train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.failing["rules"] = 10**6
+    with pytest.raises(Stop) as stopped:
+        train.run_batch([1, 2], False, ["--batch", "1", "2"])
+    assert str(stopped.value) == "couldn't read main's rules for 15 min; nothing was counted as red"
+    assert gh.said == ["couldn't read main's rules; retrying"]
+
+
 def test_required_names_stops_with_no_rules_and_no_configured_list(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(train, "_required", None)
     monkeypatch.setattr(train, "REQUIRED_FALLBACK", frozenset())
-    monkeypatch.setattr(train, "gh_json", lambda *args: None)
+    monkeypatch.setattr(train, "gh_json", lambda *args: [])
     with pytest.raises(Stop) as stopped:
         train.required_names()
     assert str(stopped.value) == (
