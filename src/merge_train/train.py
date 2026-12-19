@@ -108,7 +108,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Protocol, Self
 
 from merge_train import config
 
@@ -247,8 +247,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviews(last: 20) { nodes { author { login } state body commit { oid } } }
       comments(last: 30) { nodes { author { login } body createdAt } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { name conclusion }
-        ... on StatusContext { context state }
+        ... on CheckRun { name conclusion databaseId }
+        ... on StatusContext { context state createdAt }
       } } } } } }
     }
   }
@@ -520,14 +520,65 @@ FAILED_STATUS = {"FAILURE", "ERROR"}
 
 
 def failed_contexts(pr: dict) -> list[dict]:
-    """The failed check runs and commit statuses on the PR's head commit, from the GraphQL answer."""
+    """The failed check runs and commit statuses on the PR's head commit, each
+    check judged by its newest run, from the GraphQL answer."""
+    return [node for node in newest_contexts(pr) if failed(node)]
+
+
+def failed(node: dict) -> bool:
+    return node.get("conclusion") in FAILED_RUN or node.get("state") in FAILED_STATUS
+
+
+def newest_contexts(pr: dict) -> list[dict]:
+    """The newest entry of each check on the PR's head commit, in the rollup's
+    order of first appearance: GitHub judges a check by its newest run, and a
+    rerun (a title edit's `edited` run) leaves the older run in the rollup.
+    A check run's databaseId orders it (higher is newer), as GitHub created
+    them: a run's start doesn't, since a later run can start first or in the
+    same second. A commit status is ordered by its creation. A check run and a
+    commit status of one name are judged apart. An entry with no order (no
+    numeric id, no creation time; GitHub always gives them) counts as the
+    newest, a cautious default: a pass that is ordered can't hide it. A tie
+    counts a failure, since which came last is unknown."""
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[0] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
-    return [
-        node
-        for node in (rollup.get("contexts") or {}).get("nodes") or []
-        if node.get("conclusion") in FAILED_RUN or node.get("state") in FAILED_STATUS
-    ]
+    newest: dict[tuple[bool, str], dict] = {}
+    for node in (rollup.get("contexts") or {}).get("nodes") or []:
+        status = node.get("context") is not None
+        key = (status, check_name(node))
+        held = newest.get(key)
+        if held is None or (
+            later(created(node), created(held), failed(node))
+            if status
+            else later(run_id(node), run_id(held), failed(node))
+        ):
+            newest[key] = node
+    return list(newest.values())
+
+
+def run_id(node: dict) -> int | None:
+    value = node.get("databaseId")
+    return value if isinstance(value, int) else None
+
+
+def created(node: dict) -> str | None:
+    value = node.get("createdAt")
+    return value if isinstance(value, str) else None
+
+
+class Ordered(Protocol):
+    """What `later` orders: a check run's id or a commit status's creation time."""
+
+    def __gt__(self, other: Self, /) -> bool: ...
+
+
+def later[K: Ordered](at: K | None, held: K | None, failure: bool) -> bool:
+    """Whether an entry at `at` replaces the one held at `held`: it is later,
+    or unordered (None) while the held one is ordered, or tied with it and
+    failed."""
+    if at is None or held is None:
+        return held is not None or (at is None and failure)
+    return at > held or (at == held and failure)
 
 
 def check_name(node: dict) -> str:
@@ -545,12 +596,7 @@ def failed_checks(pr: dict, required: frozenset[str] | None = None) -> list[str]
 def cancelled_required(pr: dict, required: frozenset[str]) -> bool:
     """Whether a required check run on the PR's head ended canceled: maybe a
     job GitHub never started, which the run's jobs tell."""
-    commits = (pr.get("commits") or {}).get("nodes") or []
-    rollup = ((commits[0] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
-    return any(
-        node.get("conclusion") == "CANCELLED" and check_name(node) in required
-        for node in (rollup.get("contexts") or {}).get("nodes") or []
-    )
+    return any(node.get("conclusion") == "CANCELLED" and check_name(node) in required for node in newest_contexts(pr))
 
 
 def review_findings(pr: dict, tested: str) -> list[str]:
@@ -1039,8 +1085,8 @@ query($owner: String!, $name: String!) {
       number
       reviews(last: 50) { nodes { id author { login } state } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { id name conclusion }
-        ... on StatusContext { id context state }
+        ... on CheckRun { id name conclusion databaseId }
+        ... on StatusContext { id context state createdAt }
       } } } } } }
     } }
   }

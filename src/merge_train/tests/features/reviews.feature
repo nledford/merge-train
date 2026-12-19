@@ -17,11 +17,41 @@ Feature: Unread reviews
     Then it says "#5 check failed: Check (ubuntu-latest)" once
     And it says nothing about "Service managers (launchd)"
 
+  Scenario: A required check that failed and then passed on a newer run isn't said
+    Given PR #5 is open
+    And its required check "Check (ubuntu-latest)" failed and then passed on a newer run
+    When the train watches the open PRs twice
+    Then it says nothing about "Check (ubuntu-latest)"
+
+  Scenario: A required check that passed and then failed on a newer run is said
+    Given PR #5 is open
+    And its required check "Check (ubuntu-latest)" passed and then failed on a newer run
+    When the train watches the open PRs twice
+    Then it says "#5 check failed: Check (ubuntu-latest)" once
+
   Scenario: A PR with an unread review can't join a batch
     Given PR #1 is open and ready
     And "reviewer" commented on PR #1
     When PR #1 is checked for a batch
     Then it is refused with "unread review by reviewer"
+
+  Scenario: A required commit status that failed and then passed on a newer entry isn't said
+    Given PR #5 is open
+    And its required commit status "Pull request title" failed and then passed on a newer entry
+    When the train watches the open PRs twice
+    Then it says nothing about "Pull request title"
+
+  Scenario: A ready PR whose required check failed and then passed on a newer run can join a batch
+    Given PR #1 is open and ready
+    And its required check "Check (ubuntu-latest)" failed and then passed on a newer run
+    When PR #1 is checked for a batch
+    Then it fits
+
+  Scenario: A ready PR whose required check passed and then failed on a newer run can't join a batch
+    Given PR #1 is open and ready
+    And its required check "Check (ubuntu-latest)" passed and then failed on a newer run
+    When PR #1 is checked for a batch
+    Then it is refused with "required check 'Check (ubuntu-latest)' is fail"
 
   Scenario: A ready PR whose reviews were all said can join a batch
     Given PR #1 is open and ready

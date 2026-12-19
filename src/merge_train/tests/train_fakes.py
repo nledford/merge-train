@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -34,6 +35,37 @@ UI_AGG = "UI journeys (Chromium, axe-core, keyboard)"
 MUT_AGG = "Mutation testing (changed code)"
 REAL_RUN = subprocess.run
 BAD_GATEWAY = subprocess.CompletedProcess(("gh",), 1, "", "HTTP 502: Bad Gateway")
+# A rollup query's `... on CheckRun { … }` and `... on StatusContext { … }`
+# fragments: GitHub answers only the fields a query names.
+FRAGMENT = re.compile(r"\.\.\. on (CheckRun|StatusContext) \{([^}]*)\}")
+
+
+def asked(query: str) -> dict[str, set[str]]:
+    """The fields `query` names for each kind of check context."""
+    return {kind: set(fields.split()) for kind, fields in FRAGMENT.findall(query)}
+
+
+def newest_runs(contexts: list[dict]) -> list[dict]:
+    """GitHub's view of a head's checks: each name's entry created last, by
+    its databaseId (a check run) or createdAt (a commit status); with
+    neither, the later in the list."""
+    kept: dict[str, dict] = {}
+    for c in contexts:
+        held = kept.get(check_of(c))
+        if held is None or c.get("databaseId", c.get("createdAt", 0)) >= held.get(
+            "databaseId", held.get("createdAt", 0)
+        ):
+            kept[check_of(c)] = c
+    return list(kept.values())
+
+
+def check_of(context: dict) -> str:
+    """A check run's name or a commit status's context."""
+    return context.get("name") or context["context"]
+
+
+def passed(context: dict) -> bool:
+    return (context.get("conclusion") or context.get("state")) == "SUCCESS"
 
 
 def job(name: str, status: str = "completed", conclusion: str | None = "success", **extra) -> dict:
@@ -238,10 +270,15 @@ class FakeGitHub:
         return passed_checks(pr.number) if pr.checks is None else pr.checks
 
     def green(self, pr: FakePR) -> bool:
-        return all(c.get("conclusion") == "SUCCESS" for c in self.contexts(pr) if c.get("name") in REQUIRED_FALLBACK)
+        return all(passed(c) for c in newest_runs(self.contexts(pr)) if check_of(c) in REQUIRED_FALLBACK)
 
-    def rollup(self, pr: FakePR) -> dict:
-        return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": self.contexts(pr)}}}}]}
+    def rollup(self, pr: FakePR, fields: dict[str, set[str]]) -> dict:
+        """The head's check contexts, each cut to the fields the query asked for."""
+        nodes = [
+            {k: v for k, v in c.items() if k in fields.get("StatusContext" if "context" in c else "CheckRun", set())}
+            for c in self.contexts(pr)
+        ]
+        return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": nodes}}}}]}
 
     def labels(self, pr: FakePR) -> list[dict]:
         return [{"name": label} for label in pr.labels]
@@ -262,7 +299,7 @@ class FakeGitHub:
             "headRepositoryOwner": {"id": "U_1", "login": pr.fork or train.REPO[0]},
         }
 
-    def pr_state(self, pr: FakePR) -> dict:
+    def pr_state(self, pr: FakePR, fields: dict[str, set[str]]) -> dict:
         """PR_STATE's answer; GitHub merges a PR with auto-merge on once its
         required checks pass, and settles an unanswered merge after its reads."""
         if pr.number in self.pending:
@@ -282,7 +319,7 @@ class FakeGitHub:
             "mergeCommit": {"oid": pr.merge_commit} if pr.merge_commit else None,
             "reviews": {"nodes": pr.reviews},
             "comments": {"nodes": []},
-            "commits": self.rollup(pr),
+            "commits": self.rollup(pr, fields),
         }
 
     def batch_view(self, pr: FakePR) -> dict:
@@ -299,7 +336,7 @@ class FakeGitHub:
             "reviews": {"nodes": pr.reviews},
         }
 
-    def watch_view(self) -> dict:
+    def watch_view(self, fields: dict[str, set[str]]) -> dict:
         ruleset = {
             "enforcement": "ACTIVE",
             "rules": {
@@ -312,7 +349,7 @@ class FakeGitHub:
             },
         }
         prs = [
-            {"number": pr.number, "reviews": {"nodes": pr.reviews}, "commits": self.rollup(pr)}
+            {"number": pr.number, "reviews": {"nodes": pr.reviews}, "commits": self.rollup(pr, fields)}
             for pr in self.prs.values()
             if pr.state == "OPEN"
         ]
@@ -519,13 +556,19 @@ class FakeGitHub:
             case ("api", "graphql", *rest):
                 query = self.field(rest, "query") or ""
                 if "pullRequests(states: OPEN" in query:
-                    return {"data": {"repository": self.watch_view()}}
+                    return {"data": {"repository": self.watch_view(asked(query))}}
                 number = int(self.field(rest, "number") or 0)
                 self.on_read(self, number)
                 if "labels(first:" not in query and self.fails("state"):
                     return BAD_GATEWAY
                 pr = self.prs.get(number)
-                view = None if pr is None else self.batch_view(pr) if "labels(first:" in query else self.pr_state(pr)
+                view = (
+                    None
+                    if pr is None
+                    else self.batch_view(pr)
+                    if "labels(first:" in query
+                    else self.pr_state(pr, asked(query))
+                )
                 return {"data": {"repository": {"pullRequest": view}}}
             case ("api", "-X", "PUT", path, *rest) if path.endswith("/merge"):
                 return self.rest_merge(int(path.split("/")[-2]), rest)
@@ -587,8 +630,8 @@ class FakeGitHub:
                 pr = self.prs[int(number)]
                 if "--json" in rest:
                     return [
-                        {"name": c["name"], "bucket": "pass" if c.get("conclusion") == "SUCCESS" else "fail"}
-                        for c in self.contexts(pr)
+                        {"name": check_of(c), "bucket": "pass" if passed(c) else "fail"}
+                        for c in newest_runs(self.contexts(pr))
                     ]
                 return "" if self.green(pr) else None
             case ("pr", "ready", number, *_):
