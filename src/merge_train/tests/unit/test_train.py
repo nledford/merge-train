@@ -844,6 +844,8 @@ def test_each_check_is_judged_by_its_own_newest_run() -> None:
 def test_a_run_without_a_start_is_dated_by_its_end() -> None:
     ended_late, started_between = run("A", "FAILURE", None, LATE), run("A", "SUCCESS", "2026-12-19T13:40:00Z")
     assert failed_checks(rollup(started_between, ended_late)) == ["A"]
+    # Its end dates it: it isn't taken for a queued run, which would be newest.
+    assert failed_checks(rollup(run("A", "FAILURE", None, EARLY), run("A", "SUCCESS", LATE))) == []
 
 
 def test_a_commit_status_is_judged_by_its_newest_entry() -> None:
