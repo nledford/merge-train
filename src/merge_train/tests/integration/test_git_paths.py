@@ -1670,3 +1670,27 @@ def test_the_prs_own_merge_is_read_from_origin_when_its_branch_tracks_another_re
     pr = world.gh.prs[7]
     squash = world.gh.squash(pr, tested, pr.title)
     assert train.own_merge(wt, squash, base, tested) is True
+
+
+# --- second review round (Rereview63) ---------------------------------------------
+
+
+def test_a_wait_after_main_has_moved_sleeps_its_time_rather_than_reading_main_again_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stacked PR whose merge was asked keeps waiting after main moved:
+    each wait still takes its time, reading main's tip once a minute."""
+    reads: list[float] = []
+
+    def moved(wt: Path) -> str:
+        reads.append(world.gh.clock.monotonic())
+        return "c" * 40
+
+    monkeypatch.setattr(train, "main_tip", moved)
+    events = train.ArmedListener(7, world.root, "b" * 40)
+    events.wait(200)
+    assert events.moved == "c" * 40
+    start, before = world.gh.clock.monotonic(), len(reads)
+    events.wait(200)
+    assert world.gh.clock.monotonic() - start == 200
+    assert len(reads) - before <= 200 // train.MAIN_WATCH_S + 1
