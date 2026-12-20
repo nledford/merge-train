@@ -1845,7 +1845,7 @@ def main_tip(wt: Path) -> str | None:
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
-    tip = done.stdout.split("\t", 1)[0].strip() if done.returncode == 0 else ""
+    tip = done.stdout.partition("\t")[0].strip() if done.returncode == 0 else ""
     return tip or None
 
 
