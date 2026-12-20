@@ -10,6 +10,7 @@ import json
 import os
 import signal
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -1373,16 +1374,18 @@ def test_main_moving_between_the_rebase_and_the_arming_lands_the_pr_again(world:
     assert sum(map(is_arm, world.gh.calls)) == 1
 
 
-def test_a_read_of_mains_tip_has_a_time_limit_and_a_failed_one_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[dict] = []
-
-    def no_answer(args, **kwargs):
-        seen.append(kwargs)
-        raise subprocess.TimeoutExpired(args, 1)
-
-    monkeypatch.setattr(train.subprocess, "run", no_answer)
-    assert train.main_tip(Path("/nonexistent")) is None
-    assert seen and seen[0].get("timeout")
+def test_a_read_of_mains_tip_that_hangs_is_unknown_within_its_time_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text("#!/bin/sh\nexec sleep 30\n")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}:{os.environ['PATH']}")
+    monkeypatch.setattr(train, "GH_TIMEOUT_S", 1)
+    started = time.monotonic()
+    assert train.main_tip(tmp_path) is None
+    assert time.monotonic() - started < 10
 
 
 def test_main_unreadable_while_armed_is_said_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1772,3 +1775,11 @@ def test_a_pr_github_merged_before_an_outside_merge_keeps_its_admitted_status(wo
     assert train.main(["a"]) == 0, gh.said
     assert "#7 merged; main holds the tested tree" in gh.said
     assert [state for state, _ in gh.statuses[tested]] == ["pending", "success"]
+
+
+def test_an_armed_wait_with_main_unmoved_takes_its_whole_time(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "main_tip", lambda wt: "b" * 40)
+    events = train.ArmedListener(7, world.root, "b" * 40)
+    events.wait(train.MAIN_WATCH_S + 0.5)
+    assert world.gh.clock.monotonic() == train.MAIN_WATCH_S + 0.5
+    assert events.moved is None
