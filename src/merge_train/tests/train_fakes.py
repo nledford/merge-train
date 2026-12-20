@@ -64,29 +64,6 @@ def check_of(context: dict) -> str:
     return context.get("name") or context["context"]
 
 
-def gh_newest(contexts: list[dict]) -> list[dict]:
-    """`gh pr checks`' view of a head's checks: each name's entry that started
-    last (cli/cli's eliminateDuplicates), which needn't be the newest run."""
-    kept: dict[str, dict] = {}
-    for c in contexts:
-        held = kept.get(check_of(c))
-        if held is None or c.get("startedAt", "") >= held.get("startedAt", ""):
-            kept[check_of(c)] = c
-    return list(kept.values())
-
-
-def gh_bucket(context: dict) -> str:
-    """`gh pr checks`' bucket for a check run or a commit status."""
-    outcome = context.get("conclusion") or context.get("state")
-    if outcome == "SUCCESS":
-        return "pass"
-    if outcome in {"SKIPPED", "NEUTRAL"}:
-        return "skipping"
-    if outcome in {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}:
-        return "fail"
-    return "cancel" if outcome == "CANCELLED" else "pending"
-
-
 def passed(context: dict) -> bool:
     return (context.get("conclusion") or context.get("state")) == "SUCCESS"
 
@@ -240,7 +217,8 @@ class FakeGitHub:
         # PRs whose `gh pr merge --auto` arms the merge, then fails: "timeout"
         # (no answer in time) or "error" (a non-zero exit); "refused" arms
         # nothing; "timeout-merged" merges at once, "timeout-unarmed" does
-        # nothing, each then giving no answer in time
+        # nothing, each then giving no answer in time; "stack" refuses, as
+        # GitHub does for a PR it counts in a stack
         self.arm_fails: dict[int, str] = {}
         self.unreadable: set[int] = set()  # PRs whose `gh pr view <number>` fails
         # Reads GitHub fails, by kind, each with the failures left: "branch"
@@ -497,7 +475,6 @@ class FakeGitHub:
             set(),
             {"--state": "open", "--limit": "200", "--json": None},
         ),
-        ("pr", "checks"): (1, {"--json"}, {"--required"}, {"--required": None}),
         ("pr", "view"): (1, {"--json", "--jq"}, set(), {"--json": None}),
         ("pr", "ready"): (1, set(), set(), {}),
         ("pr", "merge"): (1, {"--match-head-commit"}, {"--auto", "--squash", "--disable-auto"}, {}),
@@ -602,7 +579,7 @@ class FakeGitHub:
                     else self.pr_state(pr, asked(query))
                 )
                 return {"data": {"repository": {"pullRequest": view}}}
-            case ("api", "-X", "PUT", path, *rest) if path.endswith("/merge"):
+            case ("api", "-X", "PUT", path, *rest) if path.endswith(("/merge", "/merge-async")):
                 return self.rest_merge(int(path.split("/")[-2]), rest)
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
                 return BAD_GATEWAY if self.fails("rules") else self.rules
@@ -671,11 +648,6 @@ class FakeGitHub:
                 if self.fails("branch" if head is not None else "open"):
                     return BAD_GATEWAY
                 return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN" and head in {None, pr.branch}]
-            case ("pr", "checks", number, *rest):
-                pr = self.prs[int(number)]
-                if "--json" in rest:
-                    return [{"name": check_of(c), "bucket": gh_bucket(c)} for c in gh_newest(self.contexts(pr))]
-                return "" if self.green(pr) else None
             case ("pr", "ready", number, *_):
                 self.prs[int(number)].draft = False
                 return ""
@@ -690,6 +662,10 @@ class FakeGitHub:
                         ("gh",), 1, "", "GraphQL: Head branch was modified. Review and try the merge again."
                     )
                 fails = self.arm_fails.get(pr.number)
+                if fails == "stack":
+                    return subprocess.CompletedProcess(
+                        ("gh",), 1, "", "GraphQL: Pull request is part of a stack and can't be merged automatically"
+                    )
                 pr.auto_merge = fails not in {"refused", "timeout-unarmed", "timeout-merged"}
                 if fails == "timeout-merged":
                     self.squash(pr, expected, pr.title)

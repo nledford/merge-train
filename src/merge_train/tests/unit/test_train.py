@@ -1034,6 +1034,24 @@ def test_a_required_check_skipped_or_neutral_passes_and_nothing_else_does(check:
     assert train.required_passed(rollup(*nodes), REQUIRED) is ready
 
 
+@pytest.mark.parametrize(("state", "ready"), [("SUCCESS", True), ("PENDING", False), ("ERROR", False)])
+def test_a_required_commit_status_is_judged_by_its_state(state: str, ready: bool) -> None:
+    status = {"context": "Pull request title", "state": state, "createdAt": "2026-12-19T16:39:08Z"}
+    assert train.required_passed(rollup(run("Check", "SUCCESS", 3), status), REQUIRED) is ready
+
+
+@pytest.mark.parametrize(("check", "said"), [(None, "pending"), ("CANCELLED", "cancelled"), ("FAILURE", "fail")])
+def test_a_required_check_not_passed_is_named_by_its_state(check: str | None, said: str) -> None:
+    pr = _pr(headRefOid="a" * 40)
+    checks = train.buckets(
+        rollup(
+            *(run(name, "SUCCESS", 1) for name in REQUIRED_FALLBACK if name != "Check (macos-latest)"),
+            run("Check (macos-latest)", check, 2),
+        )
+    )
+    assert f"required check 'Check (macos-latest)' is {said} on aaaaaaaaa" in _refusals(pr, checks=checks)
+
+
 def test_a_required_check_with_no_run_yet_hasnt_passed() -> None:
     assert train.required_passed(rollup(run("Pull request title", "SUCCESS", 2)), REQUIRED) is False
 

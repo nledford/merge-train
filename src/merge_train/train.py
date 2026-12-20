@@ -278,24 +278,6 @@ def pr_state(pr: int) -> dict | None:
     return ((root.get("data") or {}).get("repository") or {}).get("pullRequest")
 
 
-def required_checks_passed(pr: int) -> bool:
-    """`gh pr checks --required` exits 0 only when every required check passed;
-    no answer in time counts as not yet."""
-    try:
-        done = subprocess.run(
-            ("gh", "pr", "checks", str(pr), "--required"),
-            env=gh_env(),
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            check=False,
-            timeout=GH_TIMEOUT_S,
-        )
-    except subprocess.TimeoutExpired:
-        return False
-    return done.returncode == 0
-
-
 def merge_async(pr: int, head: str, title: str) -> None:
     """Merge a PR GitHub counts in a stack (no auto-merge, no plain merge; memory
     441), pinned to the tested head; the wait loop then sees it merged."""
@@ -525,6 +507,8 @@ REQUIRED_FALLBACK = CONFIG.required_checks
 # Conclusions that fail a PR. CANCELLED is left out: a rerun cancels the attempt it replaces.
 FAILED_RUN = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 FAILED_STATUS = {"FAILURE", "ERROR"}
+# A required check's buckets (`bucket`) that let a PR merge.
+READY = {"pass", "skipping"}
 
 
 def failed_contexts(pr: dict) -> list[dict]:
@@ -1601,7 +1585,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
                     deadline += extra
                 if verdict is Wait.MERGED:
                     break
-                if by_hand and not asked and verdict is Wait.KEEP_WAITING and required_checks_passed(pr):
+                if by_hand and not asked and verdict is Wait.KEEP_WAITING and required_passed(view, required_names()):
                     try:
                         merge_async(pr, tested, view.get("title") or "")
                         asked = True
@@ -1943,8 +1927,7 @@ def preflight_problems(rules: object) -> list[str]:
 def batch_refusals(pr: dict, open_list: list[dict], seen: set[str], checks: list[dict]) -> list[str]:
     """Why `pr` (BATCH_PR's answer, labels flattened) can't join a batch.
     `open_list` is every open PR, `seen` the review ids the train has said
-    (WATCH_STATE), `checks` `gh pr checks --required --json name,bucket` on
-    its head."""
+    (WATCH_STATE), `checks` its head's checks (`buckets`)."""
     head = pr.get("headRefOid") or ""
     reasons = []
     if pr.get("state") != "OPEN":
@@ -1967,7 +1950,7 @@ def batch_refusals(pr: dict, open_list: list[dict], seen: set[str], checks: list
             reasons.append(f"unread review by {(review.get('author') or {}).get('login', '?')}")
     buckets = {check.get("name"): check.get("bucket") for check in checks}
     for name in sorted(REQUIRED_FALLBACK):
-        if buckets.get(name) not in {"pass", "skipping"}:
+        if buckets.get(name) not in READY:
             reasons.append(f"required check {name!r} is {buckets.get(name) or 'missing'} on {head[:9]}")
     if BEHAVIOR in label_names(pr) and RED_FIRST and buckets.get(RED_FIRST) != "pass":
         reasons.append(f"labeled {BEHAVIOR} but the red-first check hasn't passed")
@@ -2684,19 +2667,48 @@ def batch_pr(pr: int) -> dict | None:
     return {**view, "labels": nodes(view.get("labels"))}
 
 
+def bucket(node: dict) -> str:
+    """A check's state as the train names it: `pass`, `skipping` (skipped or
+    neutral, which GitHub's ruleset counts as passed), `fail`, or GitHub's own
+    word lowercased (`cancelled`), `pending` while it has none."""
+    outcome = node.get("conclusion") or node.get("state")
+    if outcome == "SUCCESS":
+        return "pass"
+    if outcome in {"SKIPPED", "NEUTRAL"}:
+        return "skipping"
+    if failed(node):
+        return "fail"
+    return str(outcome).lower() if outcome else "pending"
+
+
+def buckets(view: dict) -> list[dict]:
+    """Each check on the PR's head (PR_STATE's answer) by its newest run, as
+    the merge wait judges it: `{"name", "bucket"}`."""
+    return [{"name": check_name(node), "bucket": bucket(node)} for node in newest_contexts(view)]
+
+
 def required_buckets(pr: int) -> list[dict] | None:
-    """`gh pr checks --required --json name,bucket` on the PR's head (GitHub's
-    newest result per check, as the ruleset reads it); None on a failed read."""
-    answer = gh_json("pr", "checks", str(pr), "--required", "--json", "name,bucket")
-    return answer if isinstance(answer, list) else None
+    """`buckets` of the PR's head; None on a failed read."""
+    view = pr_state(pr)
+    return None if view is None else buckets(view)
 
 
 def batch_checks(pr: int) -> list[dict]:
+    """The PR's checks for a batch, read again until GitHub answers; a read
+    that keeps failing stops the train, naming it."""
     return read_retrying(f"#{pr}'s required checks", lambda: required_buckets(pr))
 
 
+def checks_ready(checks: list[dict], required: frozenset[str]) -> bool:
+    """Whether every required check in `checks` (`buckets`) passed or was skipped."""
+    found = {check.get("name"): check.get("bucket") for check in checks}
+    return all(found.get(name) in READY for name in required)
+
+
 def required_passed(view: dict, required: frozenset[str]) -> bool:
-    raise NotImplementedError
+    """Whether every required check on the PR's head (PR_STATE's answer) passed
+    or was skipped, each by its newest run."""
+    return checks_ready(buckets(view), required)
 
 
 def worktree_for(branch: str) -> str | None:
@@ -2927,9 +2939,7 @@ class GitHubBatch:
         return git("merge-base", "--is-ancestor", tip, head, check=False).returncode == 0
 
     def required_green(self, member: Member) -> bool:
-        checks = read_retrying(f"#{member.number}'s required checks", lambda: required_buckets(member.number))
-        buckets = {c.get("name"): c.get("bucket") for c in checks}
-        return all(buckets.get(name) in {"pass", "skipping"} for name in REQUIRED_FALLBACK)
+        return checks_ready(batch_checks(member.number), REQUIRED_FALLBACK)
 
     def member_lanes(self, member: Member) -> dict[str, str]:
         base = git("merge-base", ORIGIN_MAIN, member.head, check=False).stdout.strip()
@@ -2997,11 +3007,7 @@ def run_batch(numbers: list[int], dry_run: bool, argv: list[str]) -> None:
             seen = set()
         views = {n: read_retrying(f"#{n}", lambda n=n: batch_pr(n)) for n in numbers}
         refused = [
-            f"#{n} {reason}"
-            for n in numbers
-            for reason in batch_refusals(
-                views[n], open_list, seen, read_retrying(f"#{n}'s required checks", lambda n=n: required_buckets(n))
-            )
+            f"#{n} {reason}" for n in numbers for reason in batch_refusals(views[n], open_list, seen, batch_checks(n))
         ]
         if refused:
             raise Stop("batch refused:\n  " + "\n  ".join(refused))
