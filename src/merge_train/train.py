@@ -261,6 +261,8 @@ ADMITTED = "merge-train/admitted"
 STATUS_DESCRIPTION_MAX = 140
 # A failed post is tried again once, then said and left.
 STATUS_TRIES = 2
+# A post waits at most this long: advisory, it mustn't hold a merge back.
+STATUS_TIMEOUT_S: float = 15
 
 
 def ordinal(n: int) -> str:
@@ -1577,6 +1579,7 @@ class Held:
     merged."""
 
     head: str | None
+    pr: int | None = None
 
 
 _held = Held(None)

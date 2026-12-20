@@ -638,12 +638,19 @@ class FakeGitHub:
                     ]
                 if self.flag(rest, "--branch") in self.branch_runs:
                     return self.branch_runs[self.flag(rest, "--branch") or ""]
-                if self.flag(rest, "--branch") != train.MAIN or not self.on_main(self.flag(rest, "--commit")):
+                limit = self.flag(rest, "--limit")
+                assert limit is None or limit.isdigit(), f"gh run list --limit {limit!r}: {rest}"
+                if self.flag(rest, "--event") not in {None, "push"}:
                     return []
+                commit = self.flag(rest, "--commit")
+                # Without --commit: main's newest run, the one on its tip.
+                if self.flag(rest, "--branch") != train.MAIN or (commit is not None and not self.on_main(commit)):
+                    return []
+                tip = commit or (self.main_sha if self.origin is None else self.origin_tip(train.MAIN))
                 _, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]
                 status = "in_progress" if self.clock.monotonic() < self.main_ready_at else "completed"
                 conclusion = "" if status == "in_progress" else conclusion
-                return [{"status": status, "conclusion": conclusion, "databaseId": 50, "event": "push"}]
+                return [{"status": status, "conclusion": conclusion, "databaseId": 50, "event": "push", "headSha": tip}]
             case ("run", "view", run_id, *_):
                 return self.dispatched.get(int(run_id))
             case ("run", "rerun", "50", "--failed", *_):

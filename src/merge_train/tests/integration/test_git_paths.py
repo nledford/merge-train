@@ -993,7 +993,7 @@ def test_a_pr_held_before_its_push_is_failed_on_githubs_head(world: World) -> No
     first = git(world.pr(7, "a", "f.txt", "mine\n"), "rev-parse", "HEAD")
     world.gh.push_to("main", "f.txt", "theirs\n", "a conflicting change")
     with pytest.raises(Stop, match="rebase conflict"):
-        train.land_held("a", False)
+        train.land_held("a", False, False)
     assert world.gh.statuses == {first: [("failure", "held: #7: rebase conflict")]}
 
 
@@ -1001,7 +1001,7 @@ def test_a_stop_after_the_merge_leaves_the_merged_head_admitted(world: World) ->
     tested = git(world.pr(7, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
     world.gh.tamper.add(7)
     with pytest.raises(Stop, match="tree differs"):
-        train.land_held("a", False)
+        train.land_held("a", False, False)
     assert world.gh.statuses == {tested: [ADMITTED]}
 
 
@@ -1016,7 +1016,7 @@ def test_a_push_after_admission_leaves_the_new_head_without_the_status(world: Wo
 
     after_arming(world, push)
     with pytest.raises(Stop) as stopped:
-        train.land_held("a", False)
+        train.land_held("a", False, False)
     assert world.gh.status(pushed[0]) is None
     assert world.gh.statuses[tested] == [ADMITTED, ("failure", f"held: {stopped.value}")]
 
@@ -1060,3 +1060,60 @@ def test_a_batchs_single_lands_through_the_single_train_waiting_for_mains_ci(wor
     assert tested != first
     assert not any("fixes main" in line for line in world.gh.said)
     assert world.gh.statuses == {first: [("pending", "queued, 1st")], tested: [ADMITTED]}
+
+
+def test_an_interrupted_train_holds_its_admitted_head_and_the_queue(world: World) -> None:
+    """Ctrl-C (or SIGTERM) after admission: the merge is turned off, so the
+    admitted head and the PRs queued behind it are held."""
+    first_a = git(world.pr(7, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+    first_b = git(world.pr(8, "b", "b.txt", "B\n"), "rev-parse", "HEAD")
+    world.gh.prs[7].checks = pending_checks()
+    after_arming(world, interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        train.main(["a", "b"])
+    interrupted = ("failure", "held: the train was interrupted")
+    assert world.gh.prs[7].auto_merge is False
+    assert world.gh.statuses[first_a] == [("pending", "queued, 1st"), ADMITTED, interrupted]
+    assert world.gh.statuses[first_b] == [("pending", "queued, 2nd"), interrupted]
+
+
+def test_a_batchs_single_that_merged_then_stopped_is_left_admitted(world: World) -> None:
+    """Its required checks were still running when the batch looked, so the
+    single-PR train lands it; GitHub merges it with an untested change."""
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    pr = world.gh.prs[1]
+    first = world.member(1).head
+    pr.checks = pending_checks()
+    reads: list[int] = []
+
+    def green_after_the_batch_looked(gh: FakeGitHub, number: int) -> None:
+        reads.append(number)
+        if len(reads) > 2:
+            pr.checks = None
+
+    world.gh.on_read = green_after_the_batch_looked
+    world.gh.tamper.add(1)
+    receipt = Receipt(world.base / "receipt.json", {})
+    ops = GitHubBatch(dry_run=False)
+    with pytest.raises(Stop, match="tree differs"):
+        try:
+            train.land_batch_held([], [world.member(1)], ops, receipt)
+        finally:
+            ops.close(receipt)
+    assert pr.state == "MERGED"
+    assert world.gh.statuses == {first: [("pending", "queued, 1st"), ADMITTED]}
+
+
+def test_a_batch_merge_with_no_answer_is_never_held(world: World) -> None:
+    """GitHub settles it merged after the train gave up waiting: it was never held."""
+    unanswered_world(world, (train.MERGE_ANSWER_S // train.MERGE_ANSWER_POLL_S + 5, "MERGED"))
+    heads = {n: world.member(n).head for n in (1, 2)}
+    receipt = Receipt(world.base / "receipt.json", {})
+    ops = GitHubBatch(dry_run=False)
+    with pytest.raises(Stop, match="outcome is unknown"):
+        try:
+            train.land_batch_held([world.member(1), world.member(2)], [], ops, receipt)
+        finally:
+            ops.close(receipt)
+    assert world.gh.statuses[heads[1]] == [("pending", "in batch receipt"), ADMITTED]
+    assert world.gh.statuses[heads[2]][-1][0] == "failure"

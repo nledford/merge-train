@@ -11,12 +11,12 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from train_fakes import FakeGitHub, FakeOps
+from train_fakes import CHECK_MAC, FakeGitHub, FakeOps, green_run, job
 from train_fakes import members as _members
 from train_fakes import pr_view as _pr
 
 from merge_train import train
-from merge_train.train import CIVerdict, Receipt, Stop, land_batch_held
+from merge_train.train import CIVerdict, MergeUnknown, Receipt, Stop, land_batch_held
 
 G, R = CIVerdict.GREEN, CIVerdict.RED
 ADMITTED = ("success", "admitted for merge")
@@ -81,24 +81,46 @@ def test_a_post_that_fails_twice_is_said_and_the_train_goes_on(monkeypatch: pyte
     assert train.post_admitted("c" * 40, "failure", "held: is parked") is False
     assert len(gh.calls) == 2
     assert gh.statuses == {}
-    (line,) = gh.said
-    assert line.startswith(f"couldn't post merge-train/admitted failure on {'c' * 9} (")
-    assert line.endswith("); going on: the status is advisory")
-    assert "502" in line
+    said = f"couldn't post merge-train/admitted failure on {'c' * 9} (HTTP 502: Bad Gateway); going on: "
+    assert gh.said == [said + "the status is advisory"]
 
 
-def test_a_post_with_no_answer_is_said_and_the_train_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_refused_post_says_the_end_of_githubs_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     gh = FakeGitHub(monkeypatch)
     real = gh.run
 
+    def refuse(args, **kwargs):
+        if "/statuses/" in " ".join(args):
+            return train.subprocess.CompletedProcess(args, 1, "", "x" * 10 + "y" * 300 + "\n")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(train.subprocess, "run", refuse)
+    assert train.post_admitted("c" * 40, "pending", "queued, 1st") is False
+    assert gh.said == [
+        f"couldn't post merge-train/admitted pending on {'c' * 9} ({'y' * 300}); going on: the status is advisory"
+    ]
+
+
+def test_a_post_with_no_answer_is_said_and_the_train_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A post waits STATUS_TIMEOUT_S, far less than a read's limit: it is
+    advisory, and a slow one mustn't hold a merge back."""
+    gh = FakeGitHub(monkeypatch)
+    real = gh.run
+    limits: list[float] = []
+
     def hang(args, **kwargs):
         if "/statuses/" in " ".join(args):
-            raise train.subprocess.TimeoutExpired(args, train.GH_TIMEOUT_S)
+            limits.append(kwargs["timeout"])
+            raise train.subprocess.TimeoutExpired(args, kwargs["timeout"])
         return real(args, **kwargs)
 
     monkeypatch.setattr(train.subprocess, "run", hang)
     assert train.post_admitted("c" * 40, "pending", "queued, 1st") is False
-    assert len(gh.said) == 1
+    assert train.STATUS_TIMEOUT_S == 15
+    assert limits == [15, 15]
+    assert gh.said == [
+        f"couldn't post merge-train/admitted pending on {'c' * 9} (no answer in 15 s); going on: the status is advisory"
+    ]
 
 
 @pytest.mark.parametrize("sha", [None, ""])
@@ -234,24 +256,117 @@ def test_a_stop_mid_batch_holds_only_the_prs_left(receipt: Receipt, monkeypatch:
     ]
 
 
-def test_a_batch_held_after_a_single_landed_leaves_the_landed_one_admitted(
+def test_a_batch_held_after_a_single_merged_leaves_the_merged_one_admitted(
     receipt: Receipt, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(train, "say", lambda _: None)
     ops = FakeOps([])
-    land_single = ops.land_single
+    ops.contains_tip = True
+    ops.heads_now = {n: head(n) for n in (3, 4, 5)}
+    merge = ops.merge
+
+    def refuse_4(member):
+        if member.number == 4:
+            raise Stop("#4 merge refused")
+        return merge(member)
+
+    ops.merge = refuse_4
+    with pytest.raises(Stop):
+        land_batch_held([], _members(3, 4, 5), ops, receipt)
+    assert ops.merged == [3]
+    assert [s for s in ops.statuses if s[0] == 3] == [(3, head(3), "pending", "queued, 1st"), (3, head(3), *ADMITTED)]
+    assert [s for s in ops.statuses if s[2] == "failure"] == [
+        (4, head(4), "failure", "held: #4 merge refused"),
+        (5, head(5), "failure", "held: #4 merge refused"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("held", "failures"),
+    [
+        # The single-PR train merged it, then stopped: nothing to hold.
+        (None, [(5, head(5))]),
+        # It stopped on the head it pushed: that head is the one held.
+        ("t" * 40, [(4, "t" * 40), (5, head(5))]),
+    ],
+)
+def test_a_single_the_single_pr_train_stopped_is_held_on_the_head_it_held(
+    held: str | None, failures: list, receipt: Receipt, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(train, "say", lambda _: None)
+    monkeypatch.setattr(train, "_held", train.Held(None))
+    ops = FakeOps([])
 
     def land_then_stop(member):
-        land_single(member)
+        ops.single.append(member.number)
         if member.number == 4:
-            raise Stop("#4: failed checks")
+            train._held.pr, train._held.head = 4, held
+            raise Stop("#4 stopped")
 
     ops.land_single = land_then_stop
     with pytest.raises(Stop):
         land_batch_held([], _members(3, 4, 5), ops, receipt)
+    assert [(n, sha) for n, sha, state, _ in ops.statuses if state == "failure"] == failures
+
+
+def test_a_merge_with_no_answer_is_never_held(receipt: Receipt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub may yet merge it: its outcome is unknown, not held."""
+    monkeypatch.setattr(train, "say", lambda _: None)
+    ops = FakeOps([])
+    ops.contains_tip = True
+    ops.heads_now = {3: head(3), 4: head(4)}
+
+    def no_answer(member):
+        raise MergeUnknown(f"#{member.number}: its outcome is unknown")
+
+    ops.merge = no_answer
+    with pytest.raises(MergeUnknown):
+        land_batch_held([], _members(3, 4), ops, receipt)
+    assert [(n, state) for n, _, state, _ in ops.statuses] == [
+        (3, "pending"),
+        (4, "pending"),
+        (3, "success"),
+        (4, "failure"),
+    ]
+
+
+def test_a_batch_member_is_admitted_before_main_is_read_for_its_merge(
+    receipt: Receipt, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow post can't widen the window between the check of main's tip and the pinned merge."""
+    monkeypatch.setattr(train, "say", lambda _: None)
+    ops = FakeOps([G])
+    merge = ops.merge
+
+    def merge_then_move(member):
+        commit = merge(member)
+        ops.main = "moved"
+        return commit
+
+    ops.merge = merge_then_move
+    with pytest.raises(Stop, match="main moved") as stopped:
+        land_batch_held(_members(1, 2), [], ops, receipt)
+    assert [s[2:] for s in ops.statuses if s[0] == 2] == [
+        ("pending", "in batch 20261216-1430"),
+        ADMITTED,
+        ("failure", f"held: {stopped.value}"),
+    ]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])
+def test_an_interrupted_batch_holds_every_pr_it_didnt_merge(
+    error: type[BaseException], receipt: Receipt, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(train, "say", lambda _: None)
+
+    def interrupt(ops, run):
+        raise error
+
+    ops = FakeOps([G], on_ci=interrupt)
+    with pytest.raises(error):
+        land_batch_held(_members(1, 2), _members(3), ops, receipt)
     assert [s for s in ops.statuses if s[2] == "failure"] == [
-        (4, head(4), "failure", "held: #4: failed checks"),
-        (5, head(5), "failure", "held: #4: failed checks"),
+        (n, head(n), "failure", "held: the train was interrupted") for n in (1, 2, 3)
     ]
 
 
@@ -274,6 +389,17 @@ def test_a_refused_batch_holds_each_refused_pr_with_its_reasons(
     with pytest.raises(Stop, match="batch refused"):
         train.run_batch([1, 2], dry_run, ["--batch", "1", "2"])
     assert gh.statuses == ({} if dry_run else {head(1): [("failure", "held: is a draft; is parked")]})
+
+
+def test_a_refused_batch_posts_nothing_on_a_pr_no_longer_open(
+    train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.open_pr(1, "feat/1", head=head(1), state="MERGED")
+    gh.open_pr(2, "feat/2", head=head(2))
+    with pytest.raises(Stop, match="#1 is merged"):
+        train.run_batch([1, 2], False, ["--batch", "1", "2"])
+    assert gh.statuses == {}
 
 
 # --- merge-train admit ------------------------------------------------------------
@@ -333,6 +459,99 @@ def test_admit_reads_the_reviews_the_train_has_said(
     assert train.admit_main(["8"]) == 1
     assert gh.status(head(8)) == ("failure", "held: unread review by nledford")
     assert len(receipts(tmp_path)) == 2
+
+
+def test_a_second_admit_passes_once_the_first_has_said_the_review(
+    tmp_path: Path, train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch, state=tmp_path)
+    review = {"id": "R9", "author": {"login": "nledford"}, "state": "COMMENTED", "body": "", "commit": {"oid": head(7)}}
+    gh.open_pr(7, "feat/7", head=head(7), reviews=[review])
+    assert train.admit_main(["7"]) == 1
+    assert train.admit_main(["7"]) == 0
+    assert gh.status(head(7)) == ("success", "admitted for a hand merge")
+
+
+@pytest.mark.parametrize(
+    ("red", "reason"),
+    [(True, f"main's CI is red on {'a' * 9}"), (False, f"main's CI hasn't finished on {'a' * 9}")],
+)
+def test_admit_holds_a_pr_while_mains_ci_isnt_green(
+    red: bool, reason: str, tmp_path: Path, train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read once, never waited for: the train lands nothing on a main that isn't green."""
+    gh = FakeGitHub(monkeypatch)
+    if red:
+        gh.attempts = [(green_run(job(CHECK_MAC, conclusion="failure")), "failure")]
+    else:
+        gh.main_ready_at = 10**9
+    gh.open_pr(7, "feat/7", head=head(7))
+    assert train.admit_main(["7"]) == 1
+    assert gh.status(head(7)) == ("failure", f"held: {reason}")
+    assert gh.clock.monotonic() < 60
+
+
+def test_admit_judges_main_by_its_required_jobs_only_when_its_run_isnt_green(
+    tmp_path: Path, train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run GitHub calls failed whose required jobs passed (an optional job
+    failed) lets the PR in; a green run is taken as green, its jobs unread."""
+    gh = FakeGitHub(monkeypatch)
+    gh.open_pr(7, "feat/7", head=head(7))
+    gh.attempts = [(green_run(job("Some optional job", conclusion="failure")), "failure")]
+    assert train.admit_main(["7"]) == 0
+    gh.attempts = [(green_run(job(CHECK_MAC, conclusion="failure")), "success")]
+    assert train.admit_main(["7"]) == 0
+    assert gh.status(head(7)) == ("success", "admitted for a hand merge")
+
+
+def test_admit_with_no_run_on_main_says_it_hasnt_finished(
+    tmp_path: Path, train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.main_sha = "f" * 40
+    gh.on_main = lambda commit: False
+    real = gh.answer
+    gh.answer = lambda args: [] if args[:2] == ("run", "list") else real(args)
+    gh.open_pr(7, "feat/7", head=head(7))
+    assert train.admit_main(["7"]) == 1
+    assert gh.status(head(7)) == ("failure", "held: main's CI hasn't finished on ?")
+
+
+@pytest.mark.parametrize(
+    ("read", "said"),
+    [
+        ("runs", "STOP: couldn't read main's CI runs for 15 min; nothing was posted"),
+        ("jobs", "STOP: couldn't read the jobs of run 50 for 15 min; nothing was posted"),
+    ],
+)
+def test_admit_stops_naming_the_main_read_that_keeps_failing(
+    read: str, said: str, tmp_path: Path, train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.attempts = [(green_run(job(CHECK_MAC, conclusion="failure")), "failure")]
+    gh.open_pr(7, "feat/7", head=head(7))
+    gh.failing[read] = 10**6
+    assert train.admit_main(["7"]) == 1
+    assert gh.said[-1] == said
+    assert gh.statuses == {}
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_admit_posts_nothing_on_a_pr_no_longer_open(
+    state: str, tmp_path: Path, train_lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.open_pr(7, "feat/7", head=head(7), state=state, labels=["parked"])
+    assert train.admit_main(["7"]) == 1
+    assert gh.statuses == {}
+    assert gh.said[0] == f"#7 held: is {state.lower()}; is parked"
+    (receipt,) = receipts(tmp_path)
+    assert (receipt["admitted"], receipt["reasons"], receipt["status_posted"]) == (
+        False,
+        [f"is {state.lower()}", "is parked"],
+        False,
+    )
 
 
 def test_admit_takes_a_stacked_pr_which_only_a_hand_merge_lands(
