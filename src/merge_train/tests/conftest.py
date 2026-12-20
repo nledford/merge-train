@@ -77,6 +77,16 @@ GIT_IDENTITY = {
 
 
 @pytest.fixture(autouse=True)
+def _fresh_admitted_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The train's record of the head a landing holds and of merges with no
+    answer is per process, as one train is: each test starts with none."""
+    from merge_train import train
+
+    monkeypatch.setattr(train, "_held", train.Held(None))
+    monkeypatch.setattr(train, "_unknown_merges", set())
+
+
+@pytest.fixture(autouse=True)
 def _clean_git_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No inherited GIT_* variable reaches a test's git: run from a git hook,
     GIT_DIR and GIT_INDEX_FILE would point every throwaway repository's
