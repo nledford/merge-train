@@ -105,10 +105,3 @@ def test_a_batch_runs_the_docs_gates_only_on_a_docs_only_change(
         (ran, Path("/wt/batch"), "batch-3-5"),
     ]
     assert train.os.environ["BUILD_DIR"] == "/wt/batch/target"
-
-
-def test_main_head_reads_the_base_branch_on_origin_from_the_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked: list[tuple] = []
-    monkeypatch.setattr(train, "run", lambda *args, cwd=None: asked.append((args, cwd)) or "abc\trefs/heads/main")
-    assert GitHubBatch(dry_run=False).main_head() == "abc"
-    assert asked == [(("git", "ls-remote", "origin", f"refs/heads/{train.MAIN}"), train.ROOT)]

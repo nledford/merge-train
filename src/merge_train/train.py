@@ -1262,9 +1262,19 @@ def watch() -> None:
         say(line)
 
 
+def ref_id(listing: str, branch: str) -> str | None:
+    """`branch`'s commit in `git ls-remote origin refs/heads/<branch>`'s
+    output, which lists every ref whose name ends in the pattern
+    (a/refs/heads/<branch> too): only the line naming the ref exactly."""
+    ref = f"\trefs/heads/{branch}"
+    for line in listing.splitlines():
+        if line.endswith(ref):
+            return line.removesuffix(ref) or None
+    return None
+
+
 def remote_head(wt: Path, branch: str) -> str:
-    out = run("git", "ls-remote", "origin", f"refs/heads/{branch}", cwd=wt)
-    return out.split("\t", 1)[0] if out else ""
+    return ref_id(run("git", "ls-remote", "origin", f"refs/heads/{branch}", cwd=wt), branch) or ""
 
 
 def wait_idle() -> None:
@@ -1853,14 +1863,7 @@ def main_tip(wt: Path) -> str | None:
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
-    if done.returncode != 0:
-        return None
-    # ls-remote lists every ref whose name ends in the pattern (a/refs/heads/main too): keep main's own line.
-    main = f"\trefs/heads/{MAIN}"
-    for line in done.stdout.splitlines():
-        if line.endswith(main):
-            return line.removesuffix(main) or None
-    return None
+    return ref_id(done.stdout, MAIN) if done.returncode == 0 else None
 
 
 def own_merge(wt: Path, tip: str, base: str, tested: str) -> bool:
@@ -3188,13 +3191,7 @@ class GitHubBatch:
         self.live: dict[str, int | None] = {}  # train/ branch → its run id
 
     def main_head(self) -> str:
-        def read() -> str | None:
-            try:
-                return remote_head(ROOT, MAIN) or None
-            except Stop:
-                return None
-
-        return read_retrying("main's tip", read)
+        return read_retrying("main's tip", lambda: main_tip(ROOT))
 
     def await_main(self, base: str, pr: int) -> None:
         if self.dry_run:
