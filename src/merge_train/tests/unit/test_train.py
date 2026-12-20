@@ -804,7 +804,7 @@ def rollup(*nodes: dict) -> dict:
 
 def run(name: str, conclusion: str | None, run_id: object = None, started: str | None = None) -> dict:
     """A check run as the rollup gives it; no `run_id`: none given."""
-    node = {"name": name, "conclusion": conclusion, "startedAt": started}
+    node = {"name": name, "conclusion": conclusion, "startedAt": started, "isRequired": True}
     return node if run_id is None else {**node, "databaseId": run_id}
 
 
@@ -1009,8 +1009,83 @@ def test_a_gh_json_call_that_never_answers_counts_as_a_network_error(hung_gh: No
     assert train.gh_json("api", "graphql") is None
 
 
-def test_a_required_checks_call_that_never_answers_counts_as_not_passed(hung_gh: None) -> None:
-    assert train.required_checks_passed(1) is False
+REQUIRED = frozenset({"Check", "Pull request title"})
+
+
+@pytest.mark.parametrize(
+    ("newer", "older", "ready"),
+    [
+        # Ladderback #2467's shape: the newer run (the higher id) started first.
+        ("SUCCESS", "FAILURE", True),
+        ("FAILURE", "SUCCESS", False),
+    ],
+)
+def test_a_required_check_passes_by_its_newest_run(newer: str, older: str, ready: bool) -> None:
+    title = (run("Pull request title", newer, 2, "16:39:08"), run("Pull request title", older, 1, "16:39:13"))
+    assert train.required_passed(rollup(run("Check", "SUCCESS", 3), *title), REQUIRED) is ready
+
+
+@pytest.mark.parametrize(
+    ("check", "ready"),
+    [("SKIPPED", True), ("NEUTRAL", True), (None, False), ("CANCELLED", False), ("FAILURE", False)],
+)
+def test_a_required_check_skipped_or_neutral_passes_and_nothing_else_does(check: str | None, ready: bool) -> None:
+    nodes = (run("Check", check, 3), run("Pull request title", "SUCCESS", 2))
+    assert train.required_passed(rollup(*nodes), REQUIRED) is ready
+
+
+def test_an_answer_with_no_head_commit_isnt_whole() -> None:
+    assert train.whole({"headRefOid": "a" * 40, "commits": {"nodes": []}}) is False
+
+
+def status(name: str, state: str, required: bool) -> dict:
+    return {"context": name, "state": state, "createdAt": "2026-12-19T16:39:08Z", "isRequired": required}
+
+
+@pytest.mark.parametrize(("state", "ready"), [("SUCCESS", True), ("PENDING", False), ("ERROR", False)])
+def test_a_commit_status_github_requires_is_judged_by_its_state(state: str, ready: bool) -> None:
+    nodes = (run("Check", "SUCCESS", 3), status("Pull request title", state, True))
+    assert train.required_passed(rollup(*nodes), REQUIRED) is ready
+
+
+def test_a_passing_commit_status_github_doesnt_require_leaves_the_check_missing() -> None:
+    nodes = (run("Check", "SUCCESS", 3), status("Pull request title", "SUCCESS", False))
+    assert train.required_passed(rollup(*nodes), REQUIRED) is False
+    pr = _pr(headRefOid="a" * 40)
+    named = [n for n in REQUIRED_FALLBACK if n != "Pull request title"]
+    checks = train.buckets(rollup(*(run(n, "SUCCESS", 1) for n in named), nodes[1]))
+    assert "required check 'Pull request title' is missing on aaaaaaaaa" in _refusals(pr, checks=checks)
+
+
+@pytest.mark.parametrize("status_last", [True, False])
+def test_a_passing_commit_status_doesnt_stand_in_for_a_failed_run_of_its_name(status_last: bool) -> None:
+    failed_run, passing = run("Pull request title", "FAILURE", 2), status("Pull request title", "SUCCESS", False)
+    pair = (failed_run, passing) if status_last else (passing, failed_run)
+    assert train.required_passed(rollup(run("Check", "SUCCESS", 3), *pair), REQUIRED) is False
+
+
+def test_a_required_commit_status_not_reported_yet_is_named_so() -> None:
+    pr = _pr(headRefOid="a" * 40)
+    named = [n for n in REQUIRED_FALLBACK if n != "Pull request title"]
+    nodes = (*(run(n, "SUCCESS", 1) for n in named), status("Pull request title", "EXPECTED", True))
+    checks = train.buckets(rollup(*nodes))
+    assert "required check 'Pull request title' hasn't reported on aaaaaaaaa" in _refusals(pr, checks=checks)
+
+
+@pytest.mark.parametrize(("check", "said"), [(None, "pending"), ("CANCELLED", "cancelled"), ("FAILURE", "fail")])
+def test_a_required_check_not_passed_is_named_by_its_state(check: str | None, said: str) -> None:
+    pr = _pr(headRefOid="a" * 40)
+    checks = train.buckets(
+        rollup(
+            *(run(name, "SUCCESS", 1) for name in REQUIRED_FALLBACK if name != "Check (macos-latest)"),
+            run("Check (macos-latest)", check, 2),
+        )
+    )
+    assert f"required check 'Check (macos-latest)' is {said} on aaaaaaaaa" in _refusals(pr, checks=checks)
+
+
+def test_a_required_check_with_no_run_yet_hasnt_passed() -> None:
+    assert train.required_passed(rollup(run("Pull request title", "SUCCESS", 2)), REQUIRED) is False
 
 
 def test_progress_also_goes_to_the_train_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

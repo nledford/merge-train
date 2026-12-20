@@ -595,6 +595,34 @@ def test_a_read_after_a_call_with_no_answer_that_keeps_failing_stops_naming_it(w
     assert DISARM in world.gh.calls
 
 
+def stacked_title_check(world: World, newer: str | None, older: str) -> None:
+    """PR 7, counted in a stack, whose required `Pull request title` ran twice
+    in Ladderback #2467's shape: the newer run (the higher id) started first."""
+    world.gh.arm_fails[7] = "stack"
+    runs = [
+        {"id": "t2", "databaseId": 2, "name": "Pull request title", "conclusion": newer, "startedAt": "16:39:08"},
+        {"id": "t1", "databaseId": 1, "name": "Pull request title", "conclusion": older, "startedAt": "16:39:13"},
+    ]
+    world.gh.prs[7].checks = [c for c in passed_checks(7) if c["name"] != "Pull request title"] + runs
+
+
+@pytest.mark.parametrize("newer", ["SUCCESS", "SKIPPED", "NEUTRAL"])
+def test_a_stacked_pr_merges_by_hand_once_each_required_checks_newest_run_passed(world: World, newer: str) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    stacked_title_check(world, newer, "FAILURE")
+    assert train.main(["a"]) == 0
+    assert world.gh.prs[7].state == "MERGED"
+    assert any(line.startswith("#7 checks passed; merge asked") for line in world.gh.said)
+
+
+def test_a_stacked_pr_isnt_merged_by_hand_while_a_required_checks_newest_run_is_pending(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    stacked_title_check(world, None, "SUCCESS")
+    assert train.main(["a"]) == 1
+    assert world.gh.prs[7].state == "OPEN"
+    assert not any(line.startswith("#7 checks passed; merge asked") for line in world.gh.said)
+
+
 def test_turning_off_a_merge_github_never_armed_is_harmless(world: World) -> None:
     world.pr(7, "a", "a.txt", "A\n")
     world.gh.arm_fails[7] = "refused"
@@ -720,6 +748,24 @@ def test_a_dry_run_batch_receipt_compares_each_pr_in_the_order_asked_for(
     ]
     assert (data["batch"], data["single"], data["outcome"]) == ([1, 2], [3], "dry-run")
     assert world.main() == base
+
+
+def test_a_batch_reads_the_reviews_the_train_has_said(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A review the train said (WATCH_STATE) doesn't refuse its PR; one it
+    hasn't does."""
+    state = world.base / "state"
+    state.mkdir()
+    (state / "seen-reviews.json").write_text(json.dumps({"seen": ["R1"]}))
+    monkeypatch.setattr(train, "WATCH_STATE", state / "seen-reviews.json")
+    monkeypatch.setattr(train, "RECEIPTS", state / "receipts")
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    review = {"author": {"login": "nledford"}, "state": "COMMENTED", "body": "", "commit": {}}
+    world.gh.prs[1].reviews.append({"id": "R1", **review})
+    train.run_batch([1, 2], dry_run=True, argv=["--batch", "--dry-run", "1", "2"])
+    world.gh.prs[2].reviews.append({"id": "R2", **review})
+    with pytest.raises(Stop, match="#2 unread review by nledford"):
+        train.run_batch([1, 2], dry_run=True, argv=["--batch", "--dry-run", "1", "2"])
 
 
 def test_a_batch_that_stops_says_so_in_its_receipt(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

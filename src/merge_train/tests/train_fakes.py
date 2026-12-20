@@ -42,7 +42,7 @@ FRAGMENT = re.compile(r"\.\.\. on (CheckRun|StatusContext) \{([^}]*)\}")
 
 def asked(query: str) -> dict[str, set[str]]:
     """The fields `query` names for each kind of check context."""
-    return {kind: set(fields.split()) for kind, fields in FRAGMENT.findall(query)}
+    return {kind: set(re.sub(r"\([^)]*\)", "", fields).split()) for kind, fields in FRAGMENT.findall(query)}
 
 
 def newest_runs(contexts: list[dict]) -> list[dict]:
@@ -62,6 +62,12 @@ def newest_runs(contexts: list[dict]) -> list[dict]:
 def check_of(context: dict) -> str:
     """A check run's name or a commit status's context."""
     return context.get("name") or context["context"]
+
+
+def required(context: dict) -> bool:
+    """GitHub's `isRequired`: the ruleset pins its checks to GitHub Actions,
+    so a commit status is never required."""
+    return "context" not in context and check_of(context) in REQUIRED_FALLBACK
 
 
 def passed(context: dict) -> bool:
@@ -176,6 +182,8 @@ class FakePR:
     reviews: list[dict] = field(default_factory=list)
     comments: list[dict] = field(default_factory=list)
     checks: list[dict] | None = None  # the head's check contexts; None: every required check passed
+    cut_short: bool = False  # the rollup has more contexts than one page holds
+    rollup_oid: str | None = None  # the commit the rollup is of; None: the head
     auto_merge: bool = False
     merge_commit: str | None = None
     fork: str | None = None  # the owner of the fork the PR's branch is on; None: the repository's own branch
@@ -217,7 +225,8 @@ class FakeGitHub:
         # PRs whose `gh pr merge --auto` arms the merge, then fails: "timeout"
         # (no answer in time) or "error" (a non-zero exit); "refused" arms
         # nothing; "timeout-merged" merges at once, "timeout-unarmed" does
-        # nothing, each then giving no answer in time
+        # nothing, each then giving no answer in time; "stack" refuses, as
+        # GitHub does for a PR it counts in a stack
         self.arm_fails: dict[int, str] = {}
         self.unreadable: set[int] = set()  # PRs whose `gh pr view <number>` fails
         # Reads GitHub fails, by kind, each with the failures left: "branch"
@@ -284,10 +293,16 @@ class FakeGitHub:
     def rollup(self, pr: FakePR, fields: dict[str, set[str]]) -> dict:
         """The head's check contexts, each cut to the fields the query asked for."""
         nodes = [
-            {k: v for k, v in c.items() if k in fields.get("StatusContext" if "context" in c else "CheckRun", set())}
+            {
+                k: v
+                for k, v in {"isRequired": required(c), **c}.items()
+                if k in fields.get("StatusContext" if "context" in c else "CheckRun", set())
+            }
             for c in self.contexts(pr)
         ]
-        return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": nodes}}}}]}
+        contexts = {"pageInfo": {"hasNextPage": pr.cut_short}, "nodes": nodes}
+        commit = {"oid": pr.rollup_oid or self.head(pr), "statusCheckRollup": {"contexts": contexts}}
+        return {"nodes": [{"commit": commit}]}
 
     def labels(self, pr: FakePR) -> list[dict]:
         return [{"name": label} for label in pr.labels]
@@ -474,7 +489,6 @@ class FakeGitHub:
             set(),
             {"--state": "open", "--limit": "200", "--json": None},
         ),
-        ("pr", "checks"): (1, {"--json"}, {"--required"}, {"--required": None}),
         ("pr", "view"): (1, {"--json", "--jq"}, set(), {"--json": None}),
         ("pr", "ready"): (1, set(), set(), {}),
         ("pr", "merge"): (1, {"--match-head-commit"}, {"--auto", "--squash", "--disable-auto"}, {}),
@@ -579,7 +593,7 @@ class FakeGitHub:
                     else self.pr_state(pr, asked(query))
                 )
                 return {"data": {"repository": {"pullRequest": view}}}
-            case ("api", "-X", "PUT", path, *rest) if path.endswith("/merge"):
+            case ("api", "-X", "PUT", path, *rest) if path.endswith(("/merge", "/merge-async")):
                 return self.rest_merge(int(path.split("/")[-2]), rest)
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
                 return BAD_GATEWAY if self.fails("rules") else self.rules
@@ -648,14 +662,6 @@ class FakeGitHub:
                 if self.fails("branch" if head is not None else "open"):
                     return BAD_GATEWAY
                 return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN" and head in {None, pr.branch}]
-            case ("pr", "checks", number, *rest):
-                pr = self.prs[int(number)]
-                if "--json" in rest:
-                    return [
-                        {"name": check_of(c), "bucket": "pass" if passed(c) else "fail"}
-                        for c in newest_runs(self.contexts(pr))
-                    ]
-                return "" if self.green(pr) else None
             case ("pr", "ready", number, *_):
                 self.prs[int(number)].draft = False
                 return ""
@@ -670,6 +676,10 @@ class FakeGitHub:
                         ("gh",), 1, "", "GraphQL: Head branch was modified. Review and try the merge again."
                     )
                 fails = self.arm_fails.get(pr.number)
+                if fails == "stack":
+                    return subprocess.CompletedProcess(
+                        ("gh",), 1, "", "GraphQL: Pull request is part of a stack and can't be merged automatically"
+                    )
                 pr.auto_merge = fails not in {"refused", "timeout-unarmed", "timeout-merged"}
                 if fails == "timeout-merged":
                     self.squash(pr, expected, pr.title)
