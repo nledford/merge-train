@@ -114,7 +114,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, Self
@@ -290,13 +290,33 @@ def post_admitted(sha: str | None, state: str, description: str) -> bool:
     )  # fmt: skip
     for attempt in range(1, STATUS_TRIES + 1):
         try:
-            run(*args)
-        except Stop as failed:  # NoAnswer too
-            if attempt == STATUS_TRIES:
-                say(f"couldn't post {ADMITTED} {state} on {sha[:9]} ({failed}); going on: the status is advisory")
+            done = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                env=gh_env(),
+                check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
+                timeout=STATUS_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            failure = f"no answer in {STATUS_TIMEOUT_S:g} s"
         else:
-            return True
+            if done.returncode == 0:
+                return True
+            failure = (done.stderr or done.stdout).strip()[-300:]
+        if attempt == STATUS_TRIES:
+            say(f"couldn't post {ADMITTED} {state} on {sha[:9]} ({failure}); going on: the status is advisory")
     return False
+
+
+# What a hold says when the train was interrupted (Ctrl-C, SIGTERM, an error).
+INTERRUPTED = "held: the train was interrupted"
+
+
+def held_why(error: BaseException) -> str:
+    """The `ADMITTED` failure's description for what ended a landing."""
+    return f"held: {error}" if isinstance(error, Stop) else INTERRUPTED
 
 
 def queued_head(name: str) -> str | None:
@@ -1585,16 +1605,17 @@ class Held:
 _held = Held(None)
 
 
-def land_held(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
-    """`land`, posting `ADMITTED` failure with the reason on the head a stop holds."""
+def land_held(name: str, ask_coderabbit: bool, fixes_main: bool) -> None:
+    """`land`, posting `ADMITTED` failure on the head a stop (or an
+    interrupt) holds, with the reason."""
     try:
         land(name, ask_coderabbit, fixes_main)
-    except Stop as stop:
-        post_admitted(_held.head, "failure", f"held: {stop}")
+    except BaseException as error:
+        post_admitted(_held.head, "failure", held_why(error))
         raise
 
 
-def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
+def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> None:
     wt = WORKTREES / name
     if not wt.is_dir():
         raise Stop(f"{name}: no worktree")
@@ -1602,7 +1623,7 @@ def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     branch = run("git", "branch", "--show-current", cwd=wt)
     view = pr_for(name, branch)
     pr = view["number"]
-    _held.head = view.get("headRefOid")
+    _held.pr, _held.head = pr, view.get("headRefOid")
     # Read before anything is pushed or armed (the merge wait reads them
     # again, from the cache): a read of main's rules that keeps failing stops
     # the train here, with nothing to undo.
@@ -2482,13 +2503,14 @@ def merge_all(members: list[Member], built: Built, result: CIResult, ops, receip
         refusal = merge_refusal(ops.reread(member.number), member.head)
         if refusal:
             raise stop(f"#{member.number} {refusal}")
+        ops.status(member, "success", "admitted for merge")
         tip = ops.main_head()
         if tip != expected_parent:
             raise stop(f"main moved to {tip[:9]} mid-batch, before #{member.number}")
-        ops.status(member, "success", "admitted for merge")
         try:
             commit = ops.merge(member)
         except MergeUnknown as unknown:
+            _unknown_merges.add(member.number)
             raise stop(str(unknown)) from None
         except Stop as refused:
             raise stop(f"#{member.number} merge refused: {refused}") from None
@@ -2649,15 +2671,30 @@ def land_batch_held(
             ops.status(member, "pending", f"in batch {receipt.path.stem}")
         for place, member in enumerate(single, start=2 if batch else 1):
             ops.status(member, "pending", f"queued, {ordinal(place)}")
+    _unknown_merges.clear()
     try:
         land_batch(batch, single, ops, receipt, order, why)
-    except Stop as stop:
+    except BaseException as error:
         if not ops.dry_run:
-            merged = {row.get("pr") for row in receipt.data["merges"]}
-            for member in (*batch, *single):
-                if member.number not in merged:
-                    ops.status(member, "failure", f"held: {stop}")
+            hold_unmerged((*batch, *single), ops, receipt, held_why(error))
         raise
+
+
+# The PRs of this batch whose merge gave no answer: GitHub may yet merge them.
+_unknown_merges: set[int] = set()
+
+
+def hold_unmerged(members: tuple[Member, ...], ops, receipt: Receipt, why: str) -> None:
+    """Post `ADMITTED` failure on each member that neither merged nor has a
+    merge of unknown outcome; a PR the single-PR train took is held on the
+    head it held (`_held`), and not at all once it merged."""
+    merged = {row.get("pr") for row in receipt.data["merges"]}
+    for member in members:
+        if member.number in merged or member.number in _unknown_merges:
+            continue
+        head = _held.head if member.number == _held.pr else member.head
+        if head:
+            ops.status(replace(member, head=head), "failure", why)
 
 
 def land_one(member: Member, ops, receipt: Receipt) -> None:
@@ -2680,7 +2717,11 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
         receipt.append("merges", {"pr": member.number, "verdict": "landed by the single-PR train (its own tree check)"})
         return
     ops.status(member, "success", "admitted for merge")
-    commit = ops.merge(member)
+    try:
+        commit = ops.merge(member)
+    except MergeUnknown:
+        _unknown_merges.add(member.number)
+        raise
     try:
         parent, observed = ops.landed(commit)
     except Stop as unread:
@@ -3142,7 +3183,7 @@ class GitHubBatch:
         name = worktree_for(member.branch)
         if name is None:
             raise Stop(f"#{member.number} must land singly, but no worktree under {WORKTREES} has {member.branch}")
-        land_held(name, False)  # pragma: no mutate (None for False: land only tests the flag's truth)
+        land(name)
 
     def close(self, receipt: Receipt) -> None:
         """Drop the runs still live (an unexpected exit left them), putting
@@ -3172,7 +3213,7 @@ def run_batch(numbers: list[int], dry_run: bool, argv: list[str]) -> None:
         refused = [f"#{n} {reason}" for n in numbers for reason in reasons[n]]
         if not dry_run:
             for n in numbers:
-                if reasons[n]:
+                if reasons[n] and views[n].get("state") == "OPEN":
                     post_admitted(views[n].get("headRefOid"), "failure", "held: " + "; ".join(reasons[n]))
         if refused:
             raise Stop("batch refused:\n  " + "\n  ".join(refused))
@@ -3248,6 +3289,33 @@ def said_reviews() -> set[str]:
 ADMIT_USAGE = "usage: merge-train admit PR    admit one PR for a hand merge, after the train's checks"
 
 
+def main_refusal() -> str | None:
+    """Why main's CI lets no PR be admitted now: its newest push run, on
+    main's tip, judged by the required checks as the train waits on it, isn't
+    green. Read once, never waited for; None when it is green."""
+    then = "; nothing was posted"
+    runs = read_retrying(
+        "main's CI runs",
+        lambda: listed(
+            gh_json(
+                "run", "list", "--branch", MAIN, "--event", "push", "--workflow", CONFIG.workflow,
+                "--limit", "1", "--json", "status,conclusion,databaseId,event,headSha",
+            )
+        ),
+        then=then,
+    )  # fmt: skip
+    verdict = judge_main(runs)
+    pushed = push_runs(runs)
+    if verdict in {MainCI.PENDING, MainCI.RED} and pushed:
+        jobs = run_jobs(pushed[0], then)
+        if jobs is not None:
+            verdict = jobs.ci
+    if verdict in {MainCI.GREEN, MainCI.SUPERSEDED}:
+        return None
+    sha = str((pushed[0] if pushed else {}).get("headSha") or "?")[:9]
+    return f"main's CI is red on {sha}" if verdict is MainCI.RED else f"main's CI hasn't finished on {sha}"
+
+
 def admit(pr: int) -> bool:
     """A one-off admission for a hand merge: the checks a batch makes but
     the stack rules (`admission_refusals`) on the PR's head, then `ADMITTED`
@@ -3256,8 +3324,17 @@ def admit(pr: int) -> bool:
     the admission is the status, so one never posted admits nothing."""
     view = read_retrying(f"#{pr}", lambda: batch_pr(pr), then="; nothing was posted")
     reasons = admission_refusals(view, said_reviews(), batch_checks(pr))
+    main_red = main_refusal()
+    if main_red:
+        reasons.append(main_red)
+    # Says the reviews just read, so the next admit counts them as read (as run_batch does).
+    watch()
     head = view.get("headRefOid") or None
-    if reasons:
+    if view.get("state") != "OPEN":
+        # Closed or merged: nothing left to admit or hold.
+        posted = False
+        say(f"#{pr} held: {'; '.join(reasons)}")
+    elif reasons:
         posted = post_admitted(head, "failure", "held: " + "; ".join(reasons))
         say(f"#{pr} held: {'; '.join(reasons)}")
     else:
@@ -3341,9 +3418,10 @@ def main(argv: list[str]) -> int:
             for index, name in enumerate(names):
                 try:
                     land_held(name, ask, fixes_main and index == 0)
-                except Stop as stop:
+                except BaseException as error:
+                    why = f"held: the train stopped before it: {error}" if isinstance(error, Stop) else INTERRUPTED
                     for head in queued[index + 1 :]:
-                        post_admitted(head, "failure", f"held: the train stopped before it: {stop}")
+                        post_admitted(head, "failure", why)
                     raise
     except Busy as busy:
         refuse(busy)
