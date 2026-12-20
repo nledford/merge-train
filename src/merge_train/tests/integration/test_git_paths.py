@@ -6,7 +6,6 @@ by the fake."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import signal
@@ -15,86 +14,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from train_fakes import FakeGitHub, FakePR, green_run, job, passed_checks
+from train_fakes import FakeGitHub, FakePR, World, git, green_run, job, passed_checks
 
 from merge_train import train
 from merge_train.train import GitHubBatch, Member, Receipt, Stop, land, land_batch
 
 DISARM = ("gh", "pr", "merge", "7", "--disable-auto")
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(("git", *args), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
-class World:
-    """origin.git, the train's checkout `root` and the fake GitHub, all under one test's folder."""
-
-    def __init__(self, base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.base, self.origin, self.root = base, base / "origin.git", base / "root"
-        git(base, "init", "-q", "--bare", "-b", "main", str(self.origin))
-        git(base, "clone", "-q", str(self.origin), str(self.root))
-        (self.root / "f.txt").write_text("one\ntwo\n")
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", "base")
-        git(self.root, "push", "-q", "origin", "HEAD:refs/heads/main")
-        stub = base / "bin" / "gh"
-        stub.parent.mkdir()
-        stub.write_text("#!/bin/sh\necho 'gh stub: the fake GitHub answers gh in tests' >&2\nexit 1\n")
-        stub.chmod(0o755)
-        monkeypatch.setenv("PATH", f"{stub.parent}:{train.os.environ['PATH']}")
-        state = base / "state"
-        for name, value in {
-            "ROOT": self.root,
-            "WORKTREES": self.root / ".worktrees",
-            "SCRATCH": state,
-            "HEAVY_LOCK": state / "heavy.lock",
-            "TRAIN_LOCK": state / "train.lock",
-            "TRAIN_LOG": state / "train.log",
-            "BUNDLES": base / "bundles",
-            "BATCH_WT": self.root / ".worktrees" / "train-batch",
-            "OPTIONAL_FAILURES": state / "main-optional-failures.log",
-            "BUSY": "",
-        }.items():
-            monkeypatch.setattr(train, name, value)
-        self.gate(monkeypatch, ("true",))
-        self.gh = FakeGitHub(monkeypatch, origin=self.origin, work=base / "github", state=state)
-
-    def gate(
-        self, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], changed_paths: tuple[str, ...] = ()
-    ) -> None:
-        """The local gate the train runs, with no docs gates, no target folder,
-        and the changed-paths command given (none: no lanes)."""
-        config = dataclasses.replace(
-            train.CONFIG, quick_gate=command, changed_paths=changed_paths, target_env="", docs_gates=()
-        )
-        monkeypatch.setattr(train, "CONFIG", config)
-        monkeypatch.setattr(train, "DOCS_CHECKS", ())
-
-    def pr(self, number: int, name: str, path: str, text: str, draft: bool = True) -> Path:
-        """A worktree `name` on branch feat/<name> from origin/main, one commit, pushed, its PR open."""
-        wt = self.root / ".worktrees" / name
-        git(self.root, "fetch", "-q", "origin")
-        git(self.root, "worktree", "add", "-q", "-b", f"feat/{name}", str(wt), "origin/main")
-        (wt / path).write_text(text)
-        git(wt, "add", "-A")
-        git(wt, "commit", "-q", "-m", f"change {path}")
-        git(wt, "push", "-q", "-u", "origin", f"feat/{name}")
-        self.gh.open_pr(number, f"feat/{name}", title=f"feat: change {path}", draft=draft)
-        return wt
-
-    def member(self, number: int) -> Member:
-        pr = self.gh.prs[number]
-        return Member(number, pr.title, self.gh.origin_tip(pr.branch), pr.branch)
-
-    def main(self) -> str:
-        return self.gh.origin_tip("main")
-
-    def log(self, since: str) -> list[str]:
-        return git(self.origin, "log", "--format=%s", f"{since}..main").splitlines()
-
-    def files(self, commit: str) -> list[str]:
-        return git(self.origin, "ls-tree", "--name-only", commit).splitlines()
 
 
 @pytest.fixture
@@ -1117,3 +1042,259 @@ def test_a_batch_merge_with_no_answer_is_never_held(world: World) -> None:
             ops.close(receipt)
     assert world.gh.statuses[heads[1]] == [("pending", "in batch receipt"), ADMITTED]
     assert world.gh.statuses[heads[2]][-1][0] == "failure"
+
+
+# --- main moving outside the train while a PR is armed (#63) ------------------------
+
+
+def is_arm(call: tuple[str, ...]) -> bool:
+    return call[1:5] == ("pr", "merge", "7", "--auto")
+
+
+def is_confirm(call: tuple[str, ...]) -> bool:
+    return call[1:4] == ("pr", "view", "7") and "state,autoMergeRequest" in call
+
+
+def outside_receipts(world: World) -> list[dict]:
+    return [json.loads(p.read_text()) for p in sorted((world.base / "state" / "receipts").glob("*-outside-7.json"))]
+
+
+def test_main_moving_while_armed_disarms_before_any_push(world: World) -> None:
+    """GitHub merges an armed PR onto whatever main is when its checks
+    finish: someone merging to main while #7 is armed would land #7 on a
+    tree nothing tested. The train turns the merge off, confirms it is off,
+    then lands #7 once more on the new main: rebased, pushed with a lease,
+    checked again and armed on the new head, which then gets the admitted
+    status the old head lost."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    first = git(wt, "rev-parse", "HEAD")
+    moves = world.move_main_while_armed(1)
+    at_disarm: list[str] = []
+    world.gh.on_disarm = lambda gh, number: at_disarm.append(gh.origin_tip("feat/a"))
+    assert train.main(["a"]) == 0, world.gh.said
+    (moved,) = moves
+    assert at_disarm == [first]
+    calls = world.gh.calls
+    arms = [i for i, call in enumerate(calls) if is_arm(call)]
+    confirms = [i for i, call in enumerate(calls) if is_confirm(call)]
+    assert len(arms) == 2 and len(confirms) == 1
+    assert arms[0] < calls.index(DISARM) < confirms[0] < arms[1]
+    merged = world.main()
+    assert git(world.origin, "rev-parse", f"{merged}^") == moved
+    assert world.files(merged) == ["a.txt", "f.txt", "m0.txt"]
+    second = world.gh.prs[7].head
+    assert second not in {first, moved}
+    assert world.gh.status(first) == ("failure", f"held: main moved outside the train to {moved[:9]}; landing it again")
+    assert [state for state, _ in world.gh.statuses[first]] == ["pending", "success", "failure"]
+    assert world.gh.statuses[second] == [
+        ("pending", "landing again after a merge outside the train"),
+        ("success", "admitted for merge"),
+    ]
+    assert (
+        f"#7: main moved outside the train to {moved[:9]} (#9, merged by alice); "
+        "auto-merge turned off, landing it again on the new main"
+    ) in world.gh.said
+    assert "#7 merged; main holds the tested tree" in world.gh.said
+    (receipt,) = outside_receipts(world)
+    assert {k: receipt.get(k) for k in ("kind", "pr", "tested", "base", "commit", "outside_pr", "merged_by")} == {
+        "kind": "outside-merge",
+        "pr": 7,
+        "tested": first,
+        "base": git(world.origin, "rev-parse", f"{moved}^"),
+        "commit": moved,
+        "outside_pr": 9,
+        "merged_by": "alice",
+    }
+    assert receipt["action"] == "landing again"
+
+
+def test_a_pr_merged_onto_a_main_moved_outside_the_train_stops_naming_the_outside_merge(world: World) -> None:
+    """GitHub merged #7 onto the moved main before the train saw the move:
+    nothing can undo that, and the tree check stops the train, naming the
+    merge that slipped in."""
+    first = git(world.pr(7, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+    moves = world.move_main_while_armed(1, merge_now=True)
+    assert train.main(["a"]) == 1
+    (moved,) = moves
+    assert stopped_with(
+        world,
+        f"#7 merged, but main's tree differs from the tested one: main moved outside the train to {moved[:9]} "
+        "(#9, merged by alice) before the merge; check before the next",
+    ), world.gh.said
+    assert DISARM not in world.gh.calls
+    (receipt,) = outside_receipts(world)
+    assert (receipt["commit"], receipt["outside_pr"], receipt["action"]) == (moved, 9, "merged onto it")
+    assert (receipt["tested"], receipt["base"]) == (first, git(world.origin, "rev-parse", f"{moved}^"))
+
+
+def test_a_main_that_doesnt_move_costs_no_call_beyond_the_watch(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+    reads: list[int] = []
+
+    def pass_on_the_third_read(gh: FakeGitHub, number: int) -> None:
+        if gh.prs[7].auto_merge:
+            reads.append(number)
+            if len(reads) == 3:
+                gh.prs[7].checks = None
+
+    world.gh.on_read = pass_on_the_third_read
+    assert train.main(["a"]) == 0, world.gh.said
+    calls = world.gh.calls
+    assert [call for call in calls if is_arm(call)] and sum(map(is_arm, calls)) == 1
+    assert not any(is_confirm(call) or DISARM == call for call in calls)
+    assert not any("associatedPullRequests" in " ".join(call) for call in calls)
+    assert outside_receipts(world) == []
+
+
+@pytest.mark.parametrize(
+    ("knob", "why"),
+    [
+        ("disarm_fails", "turning its auto-merge off failed (`gh pr merge` failed: GraphQL: Something went wrong)"),
+        ("disarm_ignored", "its auto-merge isn't confirmed off after the turn-off"),
+        ("unreadable", "its auto-merge isn't confirmed off after the turn-off"),
+    ],
+    ids=["refused", "still-armed", "unread"],
+)
+def test_an_outside_merge_whose_disarm_isnt_confirmed_stops_before_any_push(world: World, knob: str, why: str) -> None:
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    first = git(wt, "rev-parse", "HEAD")
+    moves = world.move_main_while_armed(1)
+    getattr(world.gh, knob).add(7)
+    assert train.main(["a"]) == 1
+    (moved,) = moves
+    assert stopped_with(
+        world,
+        f"#7: main moved outside the train to {moved[:9]} (#9, merged by alice), and {why}; nothing was pushed",
+    ), world.gh.said
+    assert world.gh.origin_tip("feat/a") == first
+    assert world.gh.prs[7].state == "OPEN"
+    assert sum(map(is_arm, world.gh.calls)) == 1
+    state, description = world.gh.status(first) or ("", "")
+    assert (state, description[:35]) == ("failure", "held: #7: main moved outside the tr")
+
+
+def test_a_pr_github_merges_as_the_train_turns_its_merge_off_stops_naming_the_outside_merge(world: World) -> None:
+    """The turn-off fails because GitHub merged #7 onto the moved main a
+    moment before: the tree check stops the train, naming the outside merge."""
+    world.pr(7, "a", "a.txt", "A\n")
+    moves = world.move_main_while_armed(1)
+
+    def merge_now(gh: FakeGitHub, number: int) -> None:
+        gh.squash(gh.prs[number], gh.head(gh.prs[number]), gh.prs[number].title)
+
+    world.gh.on_disarm = merge_now
+    assert train.main(["a"]) == 1
+    (moved,) = moves
+    assert stopped_with(
+        world,
+        f"#7 merged, but main's tree differs from the tested one: main moved outside the train to {moved[:9]} "
+        "(#9, merged by alice) before the merge; check before the next",
+    ), world.gh.said
+    assert world.gh.calls.count(DISARM) == 1
+
+
+def test_a_second_outside_merge_stops_with_the_merge_turned_off(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    moves = world.move_main_while_armed(2)
+    assert train.main(["a"]) == 1
+    first, second = moves
+    assert stopped_with(
+        world,
+        f"#7: main moved outside the train again, to {second[:9]} (#10, merged by alice); "
+        "auto-merge turned off: the train lands a PR again only once",
+    ), world.gh.said
+    assert world.gh.calls.count(DISARM) == 2
+    assert (world.gh.prs[7].state, world.gh.prs[7].auto_merge) == ("OPEN", False)
+    assert {(r["commit"], r["action"]) for r in outside_receipts(world)} == {
+        (first, "landing again"),
+        (second, "stopped"),
+    }
+
+
+def test_an_outside_merge_that_conflicts_with_the_pr_stops_with_its_branch_as_it_was(world: World) -> None:
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    first = git(wt, "rev-parse", "HEAD")
+    world.move_main_while_armed(1, path="a.txt")
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, "#7: rebase conflict"), world.gh.said
+    assert world.gh.origin_tip("feat/a") == first
+    assert (world.gh.prs[7].state, world.gh.prs[7].auto_merge) == ("OPEN", False)
+
+
+def test_main_moving_between_reads_of_the_pr_is_seen_within_a_minute_with_no_read_of_the_pr(world: World) -> None:
+    """The PR is read on each event, else every 90 s; main's tip is read
+    every minute between, so a move is seen before the PR's next read."""
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+    clock = world.gh.clock
+    seen: list[tuple[str, float]] = []
+    sleep = clock.sleep
+
+    def sleep_then_move(seconds: float) -> None:
+        sleep(seconds)
+        if world.gh.prs[7].auto_merge and not any(what == "moved" for what, _ in seen):
+            seen.append(("moved", clock.monotonic()))
+            world.merge_by_hand("m.txt", 9, "alice")
+
+    def read(gh: FakeGitHub, number: int) -> None:
+        if gh.prs[7].auto_merge:
+            seen.append(("read", clock.monotonic()))
+
+    def disarm(gh: FakeGitHub, number: int) -> None:
+        seen.append(("disarmed", clock.monotonic()))
+        gh.prs[7].checks = None
+
+    clock.sleep = sleep_then_move
+    world.gh.on_read = read
+    world.gh.on_disarm = disarm
+    assert train.main(["a"]) == 0, world.gh.said
+    moved = next(i for i, (what, _) in enumerate(seen) if what == "moved")
+    assert seen[moved + 1][0] == "disarmed", seen
+    assert seen[moved + 1][1] - seen[moved][1] < train.MAIN_WATCH_S
+
+
+def test_a_merged_pr_github_shows_no_merge_commit_for_stops_at_the_tree_check_naming_nothing(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+
+    def merged_without_commit(gh: FakeGitHub, pr: FakePR) -> None:
+        pr.state, pr.auto_merge = "MERGED", False
+
+    after_arming(world, merged_without_commit)
+    assert train.main(["a"]) == 1
+    assert stopped_with(world, "#7 merged, but main's tree differs from the tested one; check before the next")
+    assert outside_receipts(world) == []
+
+
+def test_the_armed_merge_wait_listens_to_its_own_pr(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The listener that watches main is still the PR's own event stream."""
+    world.pr(7, "a", "a.txt", "A\n")
+    listened: list[str] = []
+    real = subprocess.Popen
+
+    def popen(args, **kwargs):
+        if tuple(args[:3]) == ("gh", "event", "listen"):
+            listened.append(args[args.index("--resource") + 1])
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert train.main(["a"]) == 0, world.gh.said
+    assert listened and set(listened) == {f"https://github.com/{train.CONFIG.repo}/pull/7"}
+
+
+@pytest.mark.parametrize("flag", ["--coderabbit", "--fixes-main"])
+def test_the_second_landing_after_an_outside_merge_keeps_the_trains_flags(
+    world: World, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """CodeRabbit reviews the new head too; a PR that fixes a red main
+    doesn't wait for main's CI on the new main either."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    first = git(wt, "rev-parse", "HEAD")
+    reviewed: list[str] = []
+    monkeypatch.setattr(train, "await_coderabbit", lambda pr, tested: reviewed.append(tested))
+    if flag == "--fixes-main":
+        world.gh.attempts = [(green_run(job(CHECK, conclusion="failure")), "failure")]
+    world.move_main_while_armed(1)
+    assert train.main([flag, "a"]) == 0, world.gh.said
+    assert world.gh.prs[7].state == "MERGED"
+    assert reviewed == ([first, world.gh.prs[7].head] if flag == "--coderabbit" else [])

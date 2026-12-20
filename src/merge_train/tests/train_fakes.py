@@ -13,6 +13,7 @@ all, and the train then polls.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import re
@@ -222,6 +223,10 @@ class FakeGitHub:
         self.tamper: set[int] = set()  # PRs whose merge GitHub lands with an extra change
         self.disarm_fails: set[int] = set()  # PRs whose `gh pr merge --disable-auto` GitHub refuses
         self.on_disarm: Callable[[FakeGitHub, int], None] = lambda gh, number: None  # at each turn-off
+        # PRs whose turn-off GitHub answers as done while the merge stays armed
+        self.disarm_ignored: set[int] = set()
+        # main's commits merged outside the train: commit → (its PR, who merged it), each None if unknown
+        self.outside: dict[str, tuple[int | None, str | None]] = {}
         # PRs whose `gh pr merge --auto` arms the merge, then fails: "timeout"
         # (no answer in time) or "error" (a non-zero exit); "refused" arms
         # nothing; "timeout-merged" merges at once, "timeout-unarmed" does
@@ -583,6 +588,8 @@ class FakeGitHub:
         match args:
             case ("api", "graphql", *rest):
                 query = self.field(rest, "query") or ""
+                if "associatedPullRequests" in query:
+                    return self.commit_view(rest)
                 if "pullRequests(states: OPEN" in query:
                     return {"data": {"repository": self.watch_view(asked(query))}}
                 number = int(self.field(rest, "number") or 0)
@@ -709,7 +716,7 @@ class FakeGitHub:
                 self.on_disarm(self, pr.number)
                 if pr.number in self.disarm_fails or not pr.auto_merge or pr.state != "OPEN":
                     return subprocess.CompletedProcess(("gh",), 1, "", "GraphQL: Something went wrong")
-                pr.auto_merge = False
+                pr.auto_merge = pr.number in self.disarm_ignored
                 return ""
             case ("pr", "edit", number, *rest) if "--remove-label" in rest:
                 self.prs[int(number)].labels.remove(self.flag(rest, "--remove-label") or "")
@@ -717,6 +724,24 @@ class FakeGitHub:
             case ("pr", "comment", *_):
                 return ""
         raise AssertionError(f"unexpected gh call: {args}")
+
+    def commit_view(self, rest: list[str]) -> object:
+        """A commit's PR and who merged it: the PR's merger, else the commit's
+        committer when no PR has it. A commit `outside` doesn't list fails the
+        read. The query and the commit id go as strings (`-f`): `-F` would
+        read an all-digit id as a number."""
+        for key, flag in (("query", "-f"), ("owner", "-F"), ("name", "-F"), ("oid", "-f")):
+            at = next(i for i, arg in enumerate(rest) if arg.startswith(f"{key}="))
+            assert rest[at - 1] == flag, f"gh api {key} not passed with {flag}: {rest}"
+        assert (self.field(rest, "owner"), self.field(rest, "name")) == train.REPO, f"another repo: {rest}"
+        oid = self.field(rest, "oid") or ""
+        if oid not in self.outside:
+            return BAD_GATEWAY
+        number, who = self.outside[oid]
+        user = {"login": who} if who else None
+        prs = [{"number": number, "mergedBy": user}] if number is not None else []
+        commit = {"associatedPullRequests": {"nodes": prs}, "committer": {"user": user}}
+        return {"data": {"repository": {"object": commit}}}
 
     def rest_merge(self, number: int, rest: list[str]) -> object:
         """`PUT /pulls/{n}/merge`, pinned: GitHub refuses when the head moved off `sha`."""
@@ -885,3 +910,114 @@ class FakeOps:
 
 def members(*numbers: int) -> list[Member]:
     return [Member(n, f"title {n}", f"{n}" * 40, f"feat/{n}") for n in numbers]
+
+
+def git(cwd: Path, *args: str) -> str:
+    return REAL_RUN(("git", *args), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class World:
+    """origin.git, the train's checkout `root` and the fake GitHub, all under one test's folder."""
+
+    def __init__(self, base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.base, self.origin, self.root = base, base / "origin.git", base / "root"
+        git(base, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        git(base, "clone", "-q", str(self.origin), str(self.root))
+        (self.root / "f.txt").write_text("one\ntwo\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "base")
+        git(self.root, "push", "-q", "origin", "HEAD:refs/heads/main")
+        stub = base / "bin" / "gh"
+        stub.parent.mkdir()
+        stub.write_text("#!/bin/sh\necho 'gh stub: the fake GitHub answers gh in tests' >&2\nexit 1\n")
+        stub.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{stub.parent}:{train.os.environ['PATH']}")
+        state = base / "state"
+        for name, value in {
+            "ROOT": self.root,
+            "WORKTREES": self.root / ".worktrees",
+            "SCRATCH": state,
+            "HEAVY_LOCK": state / "heavy.lock",
+            "TRAIN_LOCK": state / "train.lock",
+            "TRAIN_LOG": state / "train.log",
+            "RECEIPTS": state / "receipts",
+            "BUNDLES": base / "bundles",
+            "BATCH_WT": self.root / ".worktrees" / "train-batch",
+            "OPTIONAL_FAILURES": state / "main-optional-failures.log",
+            "BUSY": "",
+        }.items():
+            monkeypatch.setattr(train, name, value)
+        self.gate(monkeypatch, ("true",))
+        self.gh = FakeGitHub(monkeypatch, origin=self.origin, work=base / "github", state=state)
+        # Outside any repository, beside no `origin`: a git call that names
+        # no folder fails, never reads this checkout or the test's origin.
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+
+    def gate(
+        self, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], changed_paths: tuple[str, ...] = ()
+    ) -> None:
+        """The local gate the train runs, with no docs gates, no target folder,
+        and the changed-paths command given (none: no lanes)."""
+        config = dataclasses.replace(
+            train.CONFIG, quick_gate=command, changed_paths=changed_paths, target_env="", docs_gates=()
+        )
+        monkeypatch.setattr(train, "CONFIG", config)
+        monkeypatch.setattr(train, "DOCS_CHECKS", ())
+
+    def pr(self, number: int, name: str, path: str, text: str, draft: bool = True) -> Path:
+        """A worktree `name` on branch feat/<name> from origin/main, one commit, pushed, its PR open."""
+        wt = self.root / ".worktrees" / name
+        git(self.root, "fetch", "-q", "origin")
+        git(self.root, "worktree", "add", "-q", "-b", f"feat/{name}", str(wt), "origin/main")
+        (wt / path).write_text(text)
+        git(wt, "add", "-A")
+        git(wt, "commit", "-q", "-m", f"change {path}")
+        git(wt, "push", "-q", "-u", "origin", f"feat/{name}")
+        self.gh.open_pr(number, f"feat/{name}", title=f"feat: change {path}", draft=draft)
+        return wt
+
+    def member(self, number: int) -> Member:
+        pr = self.gh.prs[number]
+        return Member(number, pr.title, self.gh.origin_tip(pr.branch), pr.branch)
+
+    def main(self) -> str:
+        return self.gh.origin_tip("main")
+
+    def log(self, since: str) -> list[str]:
+        return git(self.origin, "log", "--format=%s", f"{since}..main").splitlines()
+
+    def files(self, commit: str) -> list[str]:
+        return git(self.origin, "ls-tree", "--name-only", commit).splitlines()
+
+    def merge_by_hand(self, path: str, pr: int, who: str) -> str:
+        """Someone merges PR `pr` to main outside the train (a commit
+        touching `path`); GitHub then knows the commit as `pr`'s, merged by `who`."""
+        commit = self.gh.push_to("main", path, f"{path} by hand\n", f"merged by hand (#{pr})")
+        self.gh.outside[commit] = (pr, who)
+        return commit
+
+    def move_main_while_armed(self, times: int, path: str = "m{n}.txt", merge_now: bool = False) -> list[str]:
+        """While #7's checks still run, someone merges a PR (#9, then #10, …,
+        by alice) to main at the first read of each of #7's first `times`
+        armed heads; at the first read of a later armed head, #7's checks
+        pass. With `merge_now`, they pass at that same read, so GitHub merges
+        #7 onto the moved main before the train can turn its merge off."""
+        moved: list[str] = []
+        heads: list[str] = []
+        self.gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+
+        def read(gh: FakeGitHub, number: int) -> None:
+            pr = gh.prs[7]
+            if number != 7 or not pr.auto_merge or pr.state != "OPEN" or gh.head(pr) in heads:
+                return
+            heads.append(gh.head(pr))
+            if len(moved) < times:
+                moved.append(self.merge_by_hand(path.format(n=len(moved)), 9 + len(moved), "alice"))
+                if not merge_now:
+                    return
+            pr.checks = None
+
+        self.gh.on_read = read
+        return moved

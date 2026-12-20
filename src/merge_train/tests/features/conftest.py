@@ -18,7 +18,9 @@ from train_fakes import (
     FakeGitHub,
     FakeOps,
     H,
+    World,
     capacity_notes,
+    git,
     green_run,
     job,
     members,
@@ -969,3 +971,116 @@ def _admit_receipt(gh: FakeGitHub, what: str, number: str, tmp_path: Path) -> No
     assert (receipt["kind"], receipt["pr"]) == ("admit", int(number))
     assert receipt["head"] == gh.head(gh.prs[int(number)])
     assert receipt["admitted"] is (what == "admission")
+
+
+# --- a merge outside the train while a PR is armed (#63, #73) -------------------------
+
+
+@dataclass
+class Armed:
+    """The single-PR train's world for the outside-merge scenarios."""
+
+    world: World
+    first: str = ""
+    times: int = 0
+    moved: list[str] = field(default_factory=list)
+    at_disarm: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+def armed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Armed:
+    return Armed(World(tmp_path, monkeypatch))
+
+
+@given(parsers.parse("PR #{number:d} is armed while its checks still run"))
+def _armed_pending(armed: Armed, number: int) -> None:
+    armed.first = git(armed.world.pr(number, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+
+
+@given(parsers.parse("someone merges PR #{outside:d} to main by hand while PR #{number:d} is armed"))
+def _outside_once(armed: Armed, outside: int, number: int) -> None:
+    armed.times = 1
+
+
+@given(parsers.parse("someone merges a PR to main by hand each time PR #{number:d} is armed"))
+def _outside_always(armed: Armed, number: int) -> None:
+    armed.times = 2
+
+
+@given(parsers.parse("GitHub refuses to turn PR #{number:d}'s auto-merge off"))
+def _disarm_refused(armed: Armed, number: int) -> None:
+    armed.world.gh.disarm_fails.add(number)
+
+
+@when(parsers.parse("the train lands PR #{number:d}"))
+def _train_lands(armed: Armed, outcome: Outcome, number: int) -> None:
+    gh = armed.world.gh
+    armed.moved = armed.world.move_main_while_armed(armed.times)
+    gh.on_disarm = lambda gh, n: armed.at_disarm.append(gh.origin_tip("feat/a"))
+    try:
+        train.land_held("a", False, False)
+    except Stop as stop:
+        outcome.stop = stop
+    finally:
+        train.disarm_left()
+
+
+@then(parsers.parse("PR #{number:d}'s auto-merge was turned off and confirmed off before anything was pushed"))
+def _disarmed_first(armed: Armed, number: int) -> None:
+    calls = armed.world.gh.calls
+    confirm = next(
+        i for i, c in enumerate(calls) if c[1:4] == ("pr", "view", str(number)) and "state,autoMergeRequest" in c
+    )
+    rearm = [i for i, c in enumerate(calls) if c[1:5] == ("pr", "merge", str(number), "--auto")][1]
+    assert armed.at_disarm == [armed.first]
+    assert calls.index(("gh", "pr", "merge", str(number), "--disable-auto")) < confirm < rearm
+
+
+@then(parsers.parse("PR #{number:d} merged on top of PR #{outside:d}'s commit, with main holding the tested tree"))
+def _merged_on_top(armed: Armed, number: int, outside: int) -> None:
+    world = armed.world
+    assert world.gh.prs[number].state == "MERGED"
+    assert git(world.origin, "rev-parse", f"{world.main()}^") == armed.moved[0]
+    assert world.gh.outside[armed.moved[0]][0] == outside
+    assert f"#{number} merged; main holds the tested tree" in world.gh.said
+
+
+@then(parsers.parse("the outside merge of PR #{outside:d} is recorded in a receipt"))
+def _outside_recorded(armed: Armed, outside: int) -> None:
+    (path,) = (armed.world.base / "state" / "receipts").glob("*-outside-*.json")
+    receipt = json.loads(path.read_text())
+    assert (receipt["commit"], receipt["outside_pr"], receipt["merged_by"]) == (armed.moved[0], outside, "alice")
+
+
+@then(parsers.parse("PR #{number:d} is neither merged nor pushed"))
+def _neither(armed: Armed, number: int) -> None:
+    gh = armed.world.gh
+    assert gh.prs[number].state == "OPEN"
+    assert gh.origin_tip(gh.prs[number].branch) == armed.first
+
+
+@then(parsers.parse("PR #{number:d} is open with its auto-merge off"))
+def _open_disarmed(armed: Armed, number: int) -> None:
+    pr = armed.world.gh.prs[number]
+    assert (pr.state, pr.auto_merge) == ("OPEN", False)
+
+
+@given(parsers.parse("PR #{number:d} contains main's tip and its required checks passed"))
+def _contains_tip(outcome: Outcome, number: int) -> None:
+    outcome.ops = FakeOps([])
+    outcome.ops.contains_tip = True
+    outcome.ops.heads_now[number] = members(number)[0].head
+    outcome.batch = [number]
+
+
+@given(parsers.parse("main moves just before PR #{number:d}'s direct merge"))
+def _moves_before_direct(outcome: Outcome, number: int) -> None:
+    ops = landed(outcome)
+    tips = ["m1", "m2"]
+    ops.main_head = lambda: tips.pop(0) if len(tips) > 1 else tips[0]
+
+
+@when(parsers.parse("PR #{number:d} lands outside a batch"))
+def _lands_outside(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    monkeypatch.setattr(train, "say", lambda _: None)
+    train.land_one(members(number)[0], landed(outcome), Receipt(tmp_path / "receipt.json", {}))

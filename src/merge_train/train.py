@@ -1755,6 +1755,14 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> N
     clean_up(wt, branch, pr)
 
 
+def outside_merge(commit: str) -> dict:
+    raise NotImplementedError
+
+
+def outside_description(outside: dict) -> str:
+    raise NotImplementedError
+
+
 def merge_view(pr: int) -> dict | None:
     """The PR's state and auto-merge request; None on a failed read."""
     answer = gh_json("pr", "view", str(pr), "--json", "state,autoMergeRequest")
