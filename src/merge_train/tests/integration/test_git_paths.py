@@ -1165,7 +1165,7 @@ def test_an_outside_merge_whose_disarm_isnt_confirmed_stops_before_any_push(worl
     (moved,) = moves
     assert stopped_with(
         world,
-        f"#7: main moved outside the train to {moved[:9]} (#9, merged by alice), and {why}; nothing was pushed",
+        f"#7: main moved outside the train to {moved[:9]}, and {why}; nothing was pushed",
     ), world.gh.said
     assert world.gh.origin_tip("feat/a") == first
     assert world.gh.prs[7].state == "OPEN"
@@ -1298,3 +1298,100 @@ def test_the_second_landing_after_an_outside_merge_keeps_the_trains_flags(
     assert train.main([flag, "a"]) == 0, world.gh.said
     assert world.gh.prs[7].state == "MERGED"
     assert reviewed == ([first, world.gh.prs[7].head] if flag == "--coderabbit" else [])
+
+
+# --- review round (Review63) ------------------------------------------------------------
+
+
+def armed_calls(gh: FakeGitHub) -> bool:
+    return any(call[1:5] == ("pr", "merge", "7", "--auto") for call in gh.calls)
+
+
+def test_a_stacked_pr_whose_main_moves_as_its_checks_pass_lands_again_rather_than_merging_untested(
+    world: World,
+) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "stack"
+    world.gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+    moved: list[str] = []
+
+    def read(gh: FakeGitHub, number: int) -> None:
+        if number == 7 and armed_calls(gh) and not moved:
+            moved.append(world.merge_by_hand("m.txt", 9, "alice"))
+            gh.prs[7].checks = None
+
+    world.gh.on_read = read
+    assert train.main(["a"]) == 0, world.gh.said
+    assert git(world.origin, "rev-parse", f"{world.main()}^") == moved[0]
+    assert "#7 merged; main holds the tested tree" in world.gh.said
+
+
+def test_a_stacked_pr_whose_merge_was_asked_waits_for_it_and_its_tree_check(world: World) -> None:
+    """Its own merge moves main: the train reads it as its own, with no turn-off and no outside receipt."""
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.arm_fails[7] = "stack"
+    assert train.main(["a"]) == 0, world.gh.said
+    assert DISARM not in world.gh.calls
+    assert outside_receipts(world) == []
+
+
+def test_the_main_watch_seeing_the_prs_own_merge_first_goes_to_the_tree_check(world: World) -> None:
+    """GitHub squashed #7 and main's watch saw it before any read of #7; a
+    failed read of the PR's merge changes nothing."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    world.gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+    world.gh.failing["view"] = 1
+    clock, sleep = world.gh.clock, world.gh.clock.sleep
+
+    def sleep_then_merge(seconds: float) -> None:
+        sleep(seconds)
+        pr = world.gh.prs[7]
+        if pr.auto_merge and pr.state == "OPEN":
+            pr.checks = None
+            world.gh.squash(pr, world.gh.head(pr), pr.title)
+
+    clock.sleep = sleep_then_merge
+    tested = git(wt, "rev-parse", "HEAD")
+    assert train.main(["a"]) == 0, world.gh.said
+    assert DISARM not in world.gh.calls
+    assert outside_receipts(world) == []
+    assert world.gh.status(tested) == ("success", "admitted for merge")
+    assert "#7 merged; main holds the tested tree" in world.gh.said
+
+
+def test_main_moving_between_the_rebase_and_the_arming_lands_the_pr_again(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    moved: list[str] = []
+
+    def read(gh: FakeGitHub, number: int) -> None:
+        if number == 7 and not armed_calls(gh) and not moved:
+            moved.append(world.merge_by_hand("m.txt", 9, "alice"))
+
+    world.gh.on_read = read
+    assert train.main(["a"]) == 0, world.gh.said
+    assert git(world.origin, "rev-parse", f"{world.main()}^") == moved[0]
+    assert sum(map(is_arm, world.gh.calls)) == 1
+
+
+def test_a_read_of_mains_tip_has_a_time_limit_and_a_failed_one_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict] = []
+
+    def no_answer(args, **kwargs):
+        seen.append(kwargs)
+        raise subprocess.TimeoutExpired(args, 1)
+
+    monkeypatch.setattr(train.subprocess, "run", no_answer)
+    assert train.main_tip(Path("/nonexistent")) is None
+    assert seen and seen[0].get("timeout")
+
+
+def test_main_unreadable_while_armed_is_said_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(train, "say", said.append)
+    monkeypatch.setattr(train, "main_tip", lambda wt: None)
+    events = train.ArmedListener(7, world.root, "b" * 40)
+    for _ in range(3):
+        events.wait(200)
+    assert [line for line in said if "main" in line] == [
+        "#7: can't read main's tip while it is armed; the train goes on reading it"
+    ]
