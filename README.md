@@ -47,6 +47,7 @@ The file is checked once at start: an unknown key, a wrong type or a check named
 |`merge-train run [--coderabbit] [--fixes-main] WORKTREE...`|Lands each worktree's PR in turn|
 |`merge-train run --batch [--dry-run] PR [PR [PR]]`|Lands up to three PRs as one tested batch|
 |`merge-train run --test`|The shipped tests (unit, integration and features) against the installed package; needs no configuration|
+|`merge-train admit PR`|Admits one PR for a hand merge after the train's checks: posts `merge-train/admitted` on its head and leaves a receipt|
 |`merge-train open-pr --worktree W --body-file F …`|Opens a worktree's PR as a draft, within the open-PR slots|
 |`merge-train verify WORKTREE …`|Runs the local checks on a worktree under the heavy-check lock (its steps are a Rust workspace's recipes for now)|
 |`merge-train cr-wait wait` / `limited FILE`|Waits for a free CodeRabbit review; tells a rate-limited one|
@@ -59,7 +60,9 @@ One train runs at a time per state dir. Every `merge-train run`, including a bat
 
 A merge a train armed outlives the train, so two more checks guard it. A train that leaves its merge wait without a merge turns off the auto-merge it armed and says `#N: auto-merge turned off`. That covers a stop on failed checks, findings, a closed PR or the 2 h deadline, an error, Ctrl-C and SIGTERM. If GitHub refuses, it says a `WARNING` line naming the PR and the command to turn it off. A train killed with SIGKILL can't clean up, so every train, once it holds the lock, reads the open PRs and refuses with exit 3 while any PR into the base branch has auto-merge on, naming each by number and title. A PR armed into another base, such as a release branch, merges there by design and doesn't block a train. The check runs once, as the train starts, and reads the newest 200 open PRs: a merge a person arms while a train runs is seen by the next train, and an armed PR older than the newest 200 isn't seen. Killing a train therefore never leaves an armed PR silently: the next train refuses and names it. Let the PR merge, or turn its auto-merge off with `gh pr merge <number> --disable-auto`, then start the train.
 
-`open-pr` (which pushes only its own branch), `verify` and the reviews take no train lock: none of them rebases a PR, arms a merge or merges, so they run beside a train.
+The train posts a `merge-train/admitted` commit status on each PR's exact head, with the `gh` token it already uses: `pending` while the PR is queued (`queued, 2nd`) or in a batch (`in batch <receipt>`), `success` just before the train arms or makes its merge (`admitted for merge`), and `failure` with the reason when the train holds it (`held: is parked`). A status belongs to its commit, so a push after admission leaves the new head without one. `merge-train admit PR` makes the same checks as a batch, a stack aside, for a one-off hand merge, posts the status, and writes `state/receipts/<time>-admit-<PR>.json`; it exits 1 when it holds the PR or GitHub didn't take the status. For now the status runs in shadow mode: no ruleset requires it, so a post GitHub refuses twice is said (`couldn't post merge-train/admitted …`) and never stops a train. A dry run posts nothing.
+
+`open-pr` (which pushes only its own branch), `verify` and the reviews take no train lock: none of them rebases a PR, arms a merge or merges, so they run beside a train. `admit` takes the lock, so a hand merge isn't admitted while a train runs.
 
 Every progress line starts with the command's name (`train: `); `train: STOP` means it stopped and the rest didn't run. `python -m merge_train …` works the same way.
 
