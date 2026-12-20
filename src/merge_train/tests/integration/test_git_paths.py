@@ -1748,3 +1748,27 @@ def test_a_batchs_read_of_mains_tip_is_mains_own_beside_a_branch_named_a_refs_he
     wt = world.pr(7, "a", "a.txt", "A\n")
     git(wt, "push", "-q", "origin", "HEAD:refs/heads/a/refs/heads/main")
     assert GitHubBatch(dry_run=False).main_head() == world.main()
+
+
+def test_a_pr_github_merged_before_an_outside_merge_keeps_its_admitted_status(world: World) -> None:
+    """GitHub squashed #7 onto the tested main, then someone merged to main,
+    both before main's watch looked: the turn-off finds #7 merged, main's
+    tree check passes, and #7's head is never marked held."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    gh = world.gh
+    gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+    sleep = gh.clock.sleep
+
+    def sleep_then_squash_and_move(seconds: float) -> None:
+        sleep(seconds)
+        pr = gh.prs[7]
+        if pr.auto_merge and pr.state == "OPEN":
+            pr.checks = None
+            gh.squash(pr, gh.head(pr), pr.title)
+            world.merge_by_hand("m.txt", 9, "alice")
+
+    gh.clock.sleep = sleep_then_squash_and_move
+    tested = git(wt, "rev-parse", "HEAD")
+    assert train.main(["a"]) == 0, gh.said
+    assert "#7 merged; main holds the tested tree" in gh.said
+    assert [state for state, _ in gh.statuses[tested]] == ["pending", "success"]
