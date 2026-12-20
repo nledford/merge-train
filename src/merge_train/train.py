@@ -1805,20 +1805,21 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
             # A merge asked: wait for it; its tree check names any outside merge.
 
     moved = events.moved
-    if (
-        moved is not None
-        and not asked
-        and not own_merge(wt, moved, base, tested)
-        and not outside_moved(pr, tested, base, moved, again, armed=not by_hand)
-    ):
-        land(name, ask_coderabbit, fixes_main, again=True)
-        return
-    _armed.discard(pr)  # merged: nothing left armed to turn off
+    own = False
+    if moved is not None and not asked:
+        own = own_merge(wt, moved, base, tested)
+        if not own and not outside_moved(pr, tested, base, moved, again, armed=not by_hand):
+            land(name, ask_coderabbit, fixes_main, again=True)
+            return
+    if not own:
+        _armed.discard(pr)  # GitHub said merged: nothing left armed to turn off
     _held.head = None  # pragma: no mutate (merged, nothing to hold: None and "" both post nothing)
     try:
-        merged = read_retrying(f"#{pr}", lambda: pr_state(pr), then="").get("mergeCommit") or {}
+        # main's watch can see the PR's own squash before GitHub's API says it merged.
+        merged = read_retrying(f"#{pr}", lambda: merged_view(pr), then="").get("mergeCommit") or {}
     except Stop as unread:
         raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
+    _armed.discard(pr)
     run("git", "fetch", "-q", "origin", cwd=wt)
     same = (
         subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
@@ -1828,6 +1829,12 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
         raise Stop(f"#{pr} merged, but main's tree differs from the tested one{named}; check before the next")
     say(f"#{pr} merged; main holds the tested tree")
     clean_up(wt, branch, pr)
+
+
+def merged_view(pr: int) -> dict | None:
+    """The PR's state once GitHub says it merged; None before, or on a failed read."""
+    view = pr_state(pr)
+    return view if view is not None and view.get("state") == "MERGED" else None
 
 
 def main_tip(wt: Path) -> str | None:
