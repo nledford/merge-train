@@ -82,13 +82,31 @@ Feature: Unread reviews
     And GitHub fails the first read of PR #1
     When PR #1 is checked for a batch
     Then it is refused with "required check 'Check (ubuntu-latest)' is fail"
-    And the train says "couldn't read #1's required checks; retrying"
+    And the train says "couldn't read #1's required check states; retrying"
 
   Scenario: A read of a PR's checks before a batch that keeps failing stops the train, naming the read
     Given PR #1 is open and ready
     And GitHub fails every read of PR #1
     When PR #1 is checked for a batch
-    Then the train stops with "couldn't read #1's required checks"
+    Then the train stops with "couldn't read #1's required check states"
+
+  Scenario: A PR's checks cut short at a page aren't read as its answer
+    Given PR #1 is open and ready
+    And GitHub's answer of PR #1's checks holds more than one page
+    When PR #1 is checked for a batch
+    Then the train stops with "couldn't read #1's required check states"
+
+  Scenario: A PR's checks of a commit other than its head aren't read as its answer
+    Given PR #1 is open and ready
+    And GitHub's answer of PR #1's checks is of another commit
+    When PR #1 is checked for a batch
+    Then the train stops with "couldn't read #1's required check states"
+
+  Scenario: A commit status named like a required check doesn't stand in for its run
+    Given PR #1 is open and ready
+    And its required check "Check (ubuntu-latest)" failed and a commit status of that name passed
+    When PR #1 is checked for a batch
+    Then it is refused with "required check 'Check (ubuntu-latest)' is fail"
 
   Scenario: A ready PR whose reviews were all said can join a batch
     Given PR #1 is open and ready

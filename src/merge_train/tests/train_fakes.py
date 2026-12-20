@@ -42,7 +42,7 @@ FRAGMENT = re.compile(r"\.\.\. on (CheckRun|StatusContext) \{([^}]*)\}")
 
 def asked(query: str) -> dict[str, set[str]]:
     """The fields `query` names for each kind of check context."""
-    return {kind: set(fields.split()) for kind, fields in FRAGMENT.findall(query)}
+    return {kind: set(re.sub(r"\([^)]*\)", "", fields).split()) for kind, fields in FRAGMENT.findall(query)}
 
 
 def newest_runs(contexts: list[dict]) -> list[dict]:
@@ -62,6 +62,12 @@ def newest_runs(contexts: list[dict]) -> list[dict]:
 def check_of(context: dict) -> str:
     """A check run's name or a commit status's context."""
     return context.get("name") or context["context"]
+
+
+def required(context: dict) -> bool:
+    """GitHub's `isRequired`: the ruleset pins its checks to GitHub Actions,
+    so a commit status is never required."""
+    return "context" not in context and check_of(context) in REQUIRED_FALLBACK
 
 
 def passed(context: dict) -> bool:
@@ -176,6 +182,8 @@ class FakePR:
     reviews: list[dict] = field(default_factory=list)
     comments: list[dict] = field(default_factory=list)
     checks: list[dict] | None = None  # the head's check contexts; None: every required check passed
+    cut_short: bool = False  # the rollup has more contexts than one page holds
+    rollup_oid: str | None = None  # the commit the rollup is of; None: the head
     auto_merge: bool = False
     merge_commit: str | None = None
     fork: str | None = None  # the owner of the fork the PR's branch is on; None: the repository's own branch
@@ -285,10 +293,16 @@ class FakeGitHub:
     def rollup(self, pr: FakePR, fields: dict[str, set[str]]) -> dict:
         """The head's check contexts, each cut to the fields the query asked for."""
         nodes = [
-            {k: v for k, v in c.items() if k in fields.get("StatusContext" if "context" in c else "CheckRun", set())}
+            {
+                k: v
+                for k, v in {"isRequired": required(c), **c}.items()
+                if k in fields.get("StatusContext" if "context" in c else "CheckRun", set())
+            }
             for c in self.contexts(pr)
         ]
-        return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": nodes}}}}]}
+        contexts = {"pageInfo": {"hasNextPage": pr.cut_short}, "nodes": nodes}
+        commit = {"oid": pr.rollup_oid or self.head(pr), "statusCheckRollup": {"contexts": contexts}}
+        return {"nodes": [{"commit": commit}]}
 
     def labels(self, pr: FakePR) -> list[dict]:
         return [{"name": label} for label in pr.labels]

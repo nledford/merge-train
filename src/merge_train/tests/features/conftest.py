@@ -136,6 +136,24 @@ def _rerun(gh: FakeGitHub, name: str, first: str, then: str) -> None:
     pr.checks = [*(c for c in passed_checks(pr.number) if c["name"] != name), newer, older]
 
 
+@given(parsers.parse("GitHub's answer of PR #{number:d}'s checks holds more than one page"))
+def _cut_short(gh: FakeGitHub, number: int) -> None:
+    gh.prs[number].cut_short = True
+
+
+@given(parsers.parse("GitHub's answer of PR #{number:d}'s checks is of another commit"))
+def _other_commit(gh: FakeGitHub, number: int) -> None:
+    gh.prs[number].rollup_oid = "f" * 40
+
+
+@given(parsers.parse('its required check "{name}" failed and a commit status of that name passed'))
+def _status_beside(gh: FakeGitHub, name: str) -> None:
+    pr = list(gh.prs.values())[-1]
+    status = {"id": f"s{pr.number}", "context": name, "state": "SUCCESS", "createdAt": "2026-12-19T16:39:08Z"}
+    pr.checks = [{**c, "conclusion": "FAILURE"} if c["name"] == name else c for c in passed_checks(pr.number)]
+    pr.checks.append(status)
+
+
 @given(parsers.parse('its required check "{name}" has no run yet'))
 def _no_run(gh: FakeGitHub, name: str) -> None:
     pr = list(gh.prs.values())[-1]
