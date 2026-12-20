@@ -1589,12 +1589,15 @@ def an_origin(tmp_path: Path) -> tuple[Path, Path]:
     return origin, clone
 
 
-def test_mains_tip_is_mains_full_commit_id_beside_a_branch_whose_name_ends_in_main(tmp_path: Path) -> None:
+@pytest.mark.parametrize("other", ["a/refs/heads/main", "topic/refs/heads/main"], ids=["before", "after"])
+def test_mains_tip_is_mains_full_commit_id_beside_a_branch_whose_name_ends_in_main(tmp_path: Path, other: str) -> None:
+    """`git ls-remote origin refs/heads/main` lists that branch too, sorted
+    by name before or after main."""
     _, clone = an_origin(tmp_path)
     main = git(clone, "rev-parse", "HEAD")
     git(clone, "push", "-q", "origin", "HEAD:refs/heads/main")
     git(clone, "commit", "-q", "--allow-empty", "-m", "two")
-    git(clone, "push", "-q", "origin", "HEAD:refs/heads/topic/refs/heads/main")
+    git(clone, "push", "-q", "origin", f"HEAD:refs/heads/{other}")
     assert train.main_tip(clone) == main
 
 
