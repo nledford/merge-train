@@ -251,10 +251,13 @@ query($owner: String!, $name: String!, $number: Int!) {
       state headRefOid mergeCommit { oid }
       reviews(last: 20) { nodes { author { login } state body commit { oid } } }
       comments(last: 30) { nodes { author { login } body createdAt } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { name conclusion databaseId }
-        ... on StatusContext { context state createdAt }
-      } } } } } }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+          ... on CheckRun { name conclusion databaseId isRequired(pullRequestNumber: $number) }
+          ... on StatusContext { context state createdAt isRequired(pullRequestNumber: $number) }
+        }
+      } } } } }
     }
   }
 }"""
@@ -275,7 +278,18 @@ def pr_state(pr: int) -> dict | None:
         f"number={pr}",
     )
     root = answer if isinstance(answer, dict) else {}
-    return ((root.get("data") or {}).get("repository") or {}).get("pullRequest")
+    view = ((root.get("data") or {}).get("repository") or {}).get("pullRequest")
+    return view if isinstance(view, dict) and whole(view) else None
+
+
+def whole(view: dict) -> bool:
+    """Whether PR_STATE's answer holds every check of the PR's head: its
+    rollup is of the head commit and fits one page. Anything else is a failed
+    read, never an answer."""
+    commits = (view.get("commits") or {}).get("nodes") or []
+    commit = (commits[0] if commits else {}).get("commit") or {}
+    contexts = (commit.get("statusCheckRollup") or {}).get("contexts") or {}
+    return commit.get("oid") == view.get("headRefOid") and not (contexts.get("pageInfo") or {}).get("hasNextPage")
 
 
 def merge_async(pr: int, head: str, title: str) -> None:
@@ -1950,8 +1964,10 @@ def batch_refusals(pr: dict, open_list: list[dict], seen: set[str], checks: list
             reasons.append(f"unread review by {(review.get('author') or {}).get('login', '?')}")
     buckets = {check.get("name"): check.get("bucket") for check in checks}
     for name in sorted(REQUIRED_FALLBACK):
-        if buckets.get(name) not in READY:
-            reasons.append(f"required check {name!r} is {buckets.get(name) or 'missing'} on {head[:9]}")
+        state = buckets.get(name)
+        if state not in READY:
+            told = "hasn't reported" if state == "unreported" else f"is {state or 'missing'}"
+            reasons.append(f"required check {name!r} {told} on {head[:9]}")
     if BEHAVIOR in label_names(pr) and RED_FIRST and buckets.get(RED_FIRST) != "pass":
         reasons.append(f"labeled {BEHAVIOR} but the red-first check hasn't passed")
     return reasons
@@ -2678,16 +2694,24 @@ def bucket(node: dict) -> str:
         return "skipping"
     if failed(node):
         return "fail"
+    if outcome == "EXPECTED":
+        return "unreported"
     return str(outcome).lower() if outcome else "pending"
 
 
 def buckets(view: dict) -> list[dict]:
-    """Each check on the PR's head (PR_STATE's answer) by its newest run, as
-    the merge wait judges it: `{"name", "bucket"}`."""
-    return [{"name": check_name(node), "bucket": bucket(node)} for node in newest_contexts(view)]
+    """Each check GitHub requires of the PR (`isRequired`) on its head
+    (PR_STATE's answer), by its newest run as the merge wait judges it:
+    `{"name", "bucket"}`. A commit status or a run of a required check's name
+    that GitHub doesn't require is left out: it can't let the PR merge."""
+    return [
+        {"name": check_name(node), "bucket": bucket(node)}
+        for node in newest_contexts(view)
+        if node.get("isRequired") is True
+    ]
 
 
-def required_buckets(pr: int) -> list[dict] | None:
+def required_states(pr: int) -> list[dict] | None:
     """`buckets` of the PR's head; None on a failed read."""
     view = pr_state(pr)
     return None if view is None else buckets(view)
@@ -2696,7 +2720,7 @@ def required_buckets(pr: int) -> list[dict] | None:
 def batch_checks(pr: int) -> list[dict]:
     """The PR's checks for a batch, read again until GitHub answers; a read
     that keeps failing stops the train, naming it."""
-    return read_retrying(f"#{pr}'s required checks", lambda: required_buckets(pr))
+    return read_retrying(f"#{pr}'s required check states", lambda: required_states(pr))
 
 
 def checks_ready(checks: list[dict], required: frozenset[str]) -> bool:

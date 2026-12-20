@@ -1034,6 +1034,10 @@ def test_a_required_check_skipped_or_neutral_passes_and_nothing_else_does(check:
     assert train.required_passed(rollup(*nodes), REQUIRED) is ready
 
 
+def test_an_answer_with_no_head_commit_isnt_whole() -> None:
+    assert train.whole({"headRefOid": "a" * 40, "commits": {"nodes": []}}) is False
+
+
 def status(name: str, state: str, required: bool) -> dict:
     return {"context": name, "state": state, "createdAt": "2026-12-19T16:39:08Z", "isRequired": required}
 
