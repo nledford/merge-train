@@ -64,6 +64,29 @@ def check_of(context: dict) -> str:
     return context.get("name") or context["context"]
 
 
+def gh_newest(contexts: list[dict]) -> list[dict]:
+    """`gh pr checks`' view of a head's checks: each name's entry that started
+    last (cli/cli's eliminateDuplicates), which needn't be the newest run."""
+    kept: dict[str, dict] = {}
+    for c in contexts:
+        held = kept.get(check_of(c))
+        if held is None or c.get("startedAt", "") >= held.get("startedAt", ""):
+            kept[check_of(c)] = c
+    return list(kept.values())
+
+
+def gh_bucket(context: dict) -> str:
+    """`gh pr checks`' bucket for a check run or a commit status."""
+    outcome = context.get("conclusion") or context.get("state")
+    if outcome == "SUCCESS":
+        return "pass"
+    if outcome in {"SKIPPED", "NEUTRAL"}:
+        return "skipping"
+    if outcome in {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}:
+        return "fail"
+    return "cancel" if outcome == "CANCELLED" else "pending"
+
+
 def passed(context: dict) -> bool:
     return (context.get("conclusion") or context.get("state")) == "SUCCESS"
 
@@ -651,10 +674,7 @@ class FakeGitHub:
             case ("pr", "checks", number, *rest):
                 pr = self.prs[int(number)]
                 if "--json" in rest:
-                    return [
-                        {"name": check_of(c), "bucket": "pass" if passed(c) else "fail"}
-                        for c in newest_runs(self.contexts(pr))
-                    ]
+                    return [{"name": check_of(c), "bucket": gh_bucket(c)} for c in gh_newest(self.contexts(pr))]
                 return "" if self.green(pr) else None
             case ("pr", "ready", number, *_):
                 self.prs[int(number)].draft = False

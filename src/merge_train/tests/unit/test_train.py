@@ -1009,8 +1009,33 @@ def test_a_gh_json_call_that_never_answers_counts_as_a_network_error(hung_gh: No
     assert train.gh_json("api", "graphql") is None
 
 
-def test_a_required_checks_call_that_never_answers_counts_as_not_passed(hung_gh: None) -> None:
-    assert train.required_checks_passed(1) is False
+REQUIRED = frozenset({"Check", "Pull request title"})
+
+
+@pytest.mark.parametrize(
+    ("newer", "older", "ready"),
+    [
+        # Ladderback #2467's shape: the newer run (the higher id) started first.
+        ("SUCCESS", "FAILURE", True),
+        ("FAILURE", "SUCCESS", False),
+    ],
+)
+def test_a_required_check_passes_by_its_newest_run(newer: str, older: str, ready: bool) -> None:
+    title = (run("Pull request title", newer, 2, "16:39:08"), run("Pull request title", older, 1, "16:39:13"))
+    assert train.required_passed(rollup(run("Check", "SUCCESS", 3), *title), REQUIRED) is ready
+
+
+@pytest.mark.parametrize(
+    ("check", "ready"),
+    [("SKIPPED", True), ("NEUTRAL", True), (None, False), ("CANCELLED", False), ("FAILURE", False)],
+)
+def test_a_required_check_skipped_or_neutral_passes_and_nothing_else_does(check: str | None, ready: bool) -> None:
+    nodes = (run("Check", check, 3), run("Pull request title", "SUCCESS", 2))
+    assert train.required_passed(rollup(*nodes), REQUIRED) is ready
+
+
+def test_a_required_check_with_no_run_yet_hasnt_passed() -> None:
+    assert train.required_passed(rollup(run("Pull request title", "SUCCESS", 2)), REQUIRED) is False
 
 
 def test_progress_also_goes_to_the_train_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

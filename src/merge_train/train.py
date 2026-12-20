@@ -2691,6 +2691,14 @@ def required_buckets(pr: int) -> list[dict] | None:
     return answer if isinstance(answer, list) else None
 
 
+def batch_checks(pr: int) -> list[dict]:
+    return read_retrying(f"#{pr}'s required checks", lambda: required_buckets(pr))
+
+
+def required_passed(view: dict, required: frozenset[str]) -> bool:
+    raise NotImplementedError
+
+
 def worktree_for(branch: str) -> str | None:
     """The name of the worktree under the worktrees folder with `branch` checked
     out. git lists real paths, so both sides compare resolved: a worktrees
