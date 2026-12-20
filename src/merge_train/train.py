@@ -477,22 +477,35 @@ class ArmedListener(Listener):
 
     def __init__(self, pr: int, wt: Path, base: str) -> None:
         super().__init__(pr)
-        self.wt, self.base = wt, base
+        self.pr, self.wt, self.base = pr, wt, base
         self.moved: str | None = None
+        self.unread_said = False
+
+    def look(self) -> bool:
+        """Read main's tip; whether it moved off `base` (then `moved`). A
+        failed read is unknown, said once while the PR is armed."""
+        tip = main_tip(self.wt)
+        if tip is None:
+            if not self.unread_said:
+                say(f"#{self.pr}: can't read main's tip while it is armed; the train goes on reading it")
+                self.unread_said = True
+            return False
+        if tip != self.base:
+            self.moved = tip
+        return self.moved is not None
 
     def wait(self, timeout: float) -> bool:
         # `land` reads `moved`, never what this returns: a flipped return is
         # an equivalent mutant on each `return` below.
         end = time.monotonic() + timeout
         while True:
-            tip = main_tip(self.wt)
-            if tip is not None and tip != self.base:
-                self.moved = tip
+            if self.look():
                 return True  # pragma: no mutate
             left = end - time.monotonic()
             if left <= 0:  # pragma: no mutate (`<= 1` only ends a wait with under a second left that second early)
                 return False  # pragma: no mutate
             if super().wait(min(left, MAIN_WATCH_S)):
+                self.look()  # an event: main may have moved with it
                 return True  # pragma: no mutate
 
 
@@ -1706,6 +1719,16 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
         view = read_retrying(f"#{pr}", lambda: pr_state(pr), then="; auto-merge not turned on")
         if coderabbit_verdict(view, tested) is Review.FINDINGS:
             raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    tip = main_tip(wt)
+    if tip is not None and tip != base:
+        # main moved since the rebase: arming now would merge onto a main nothing tested.
+        if again:
+            raise Stop(f"#{pr}: main moved again, to {tip[:9]}, before the merge was armed")
+        post_admitted(tested, "failure", f"held: main moved to {tip[:9]} before the merge was armed; landing it again")
+        say(f"#{pr}: main moved to {tip[:9]} before the merge was armed; landing it again on the new main")
+        run("git", "fetch", "-q", "origin", cwd=wt)
+        land(name, ask_coderabbit, fixes_main, again=True)
+        return
     # Admitted: every check the train makes before a merge passed on `tested`.
     post_admitted(tested, "success", "admitted for merge")
     # Recorded before the call: GitHub may arm the merge and the call still
@@ -1738,6 +1761,8 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
     deadline = time.monotonic() + MERGE_DEADLINE_S
     with ArmedListener(pr, wt, base) as events:
         while True:
+            if events.moved is None and events.look() and not asked:
+                break
             watch()
             view = pr_state(pr)
             if view is not None:  # None: a network or API error; ask again on the next wake
@@ -1755,6 +1780,8 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
                 if verdict is Wait.MERGED:
                     break
                 if by_hand and not asked and verdict is Wait.KEEP_WAITING and required_passed(view, required_names()):
+                    if events.look():
+                        break  # main moved: asking now would merge onto it, untested
                     try:
                         merge_async(pr, tested, view.get("title") or "")
                         asked = True
@@ -1773,10 +1800,17 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
             if left <= 0:
                 raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
             events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
-            if events.moved is not None:
+            if events.moved is not None and not asked:
                 break
+            # A merge asked: wait for it; its tree check names any outside merge.
 
-    if events.moved is not None and not outside_moved(pr, tested, base, events.moved, again):
+    moved = events.moved
+    if (
+        moved is not None
+        and not asked
+        and not own_merge(wt, moved, base, tested)
+        and not outside_moved(pr, tested, base, moved, again, armed=not by_hand)
+    ):
         land(name, ask_coderabbit, fixes_main, again=True)
         return
     _armed.discard(pr)  # merged: nothing left armed to turn off
@@ -1800,23 +1834,43 @@ def main_tip(wt: Path) -> str | None:
     """main's tip on GitHub, read with git (no API call, no rate limit);
     None when it can't be read: unknown, read again at the next look."""
     try:
-        return remote_head(wt, MAIN) or None
-    except Stop:
+        done = subprocess.run(
+            ("git", "ls-remote", "origin", f"refs/heads/{MAIN}"),
+            cwd=wt,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=GH_TIMEOUT_S,
+        )
+    except (subprocess.TimeoutExpired, OSError):
         return None
+    tip = done.stdout.split("\t", 1)[0].strip() if done.returncode == 0 else ""
+    return tip or None
 
 
-def outside_moved(pr: int, tested: str, base: str, tip: str, again: bool) -> bool:
+def own_merge(wt: Path, tip: str, base: str, tested: str) -> bool:
+    """Whether main's new `tip` is the PR's own squash: on `base`, with the
+    tested tree. Read with git alone, before any API call (Review63)."""
+    run("git", "fetch", "-q", "origin", cwd=wt)
+    parent = run("git", "rev-parse", "--verify", "-q", f"{tip}^", cwd=wt, check=False)
+    if parent != base:
+        return False
+    return run("git", "rev-parse", f"{tip}^{{tree}}", cwd=wt) == run("git", "rev-parse", f"{tested}^{{tree}}", cwd=wt)
+
+
+def outside_moved(pr: int, tested: str, base: str, tip: str, again: bool, armed: bool = True) -> bool:
     """main moved to `tip` outside the train while `pr` was armed on
     `tested`: turn the merge off and confirm it off (`turn_off`), hold the
     old head, and record the outside merge. Whether GitHub merged the PR
     first (the tree check then names the outside merge); otherwise the PR
     lands once more, and a second move (`again`) stops the train."""
-    outside = outside_merge(tip)
-    said = f"main moved outside the train{' again,' if again else ''} to {tip[:9]} ({outside_description(outside)})"
-    if turn_off(pr, f"#{pr}: {said}"):
+    post_admitted(tested, "failure", f"held: main moved outside the train to {tip[:9]}; landing it again")
+    if armed and turn_off(pr, f"#{pr}: main moved outside the train{' again,' if again else ''} to {tip[:9]}"):
         return True
     _armed.discard(pr)
-    post_admitted(tested, "failure", f"held: main moved outside the train to {tip[:9]}; landing it again")
+    outside = outside_merge(tip)
+    said = f"main moved outside the train{' again,' if again else ''} to {tip[:9]} ({outside_description(outside)})"
     record_outside(pr, tested, base, outside, "stopped" if again else "landing again")
     if again:
         raise Stop(f"#{pr}: {said}; auto-merge turned off: the train lands a PR again only once")
@@ -1848,7 +1902,10 @@ def turn_off(pr: int, moved: str) -> bool:
         failure = None
     except Stop as failed:
         failure = failed
-    view = merge_view(pr) or {}
+    try:
+        view = read_retrying(f"#{pr}'s merge", lambda: merge_view(pr), then="")
+    except Stop:
+        view = {}
     state = view.get("state")
     if state == "MERGED":
         return True
