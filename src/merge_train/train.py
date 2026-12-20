@@ -244,6 +244,23 @@ def gh_json(*args: str) -> dict | list | None:
         return None
 
 
+# The commit status that says the train admitted a PR's head for merge (#14).
+ADMITTED = "merge-train/admitted"
+ADMIT_USAGE = "usage: merge-train admit PR    admit one PR for a hand merge, after the train's checks"
+
+
+def ordinal(n: int) -> str:
+    raise NotImplementedError
+
+
+def status_description(text: str) -> str:
+    raise NotImplementedError
+
+
+def post_admitted(sha: str | None, state: str, description: str) -> bool:
+    raise NotImplementedError
+
+
 PR_STATE = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -1499,6 +1516,10 @@ def pr_for(name: str, branch: str) -> dict:
     return prs[0]
 
 
+def land_held(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
+    raise NotImplementedError
+
+
 def land(name: str, ask_coderabbit: bool, fixes_main: bool = False) -> None:
     wt = WORKTREES / name
     if not wt.is_dir():
@@ -1971,6 +1992,10 @@ def batch_refusals(pr: dict, open_list: list[dict], seen: set[str], checks: list
     if BEHAVIOR in label_names(pr) and RED_FIRST and buckets.get(RED_FIRST) != "pass":
         reasons.append(f"labeled {BEHAVIOR} but the red-first check hasn't passed")
     return reasons
+
+
+def admission_refusals(pr: dict, seen: set[str], checks: list[dict]) -> list[str]:
+    raise NotImplementedError
 
 
 def merge_refusal(pr: dict | None, tested: str) -> str | None:
@@ -2523,6 +2548,17 @@ def land_batch(
         receipt.update(outcome="single")
 
 
+def land_batch_held(
+    batch: list[Member],
+    single: list[Member],
+    ops,
+    receipt: Receipt,
+    order: list[int] | None = None,
+    why: Mapping[int, str] | None = None,
+) -> None:
+    raise NotImplementedError
+
+
 def land_one(member: Member, ops, receipt: Receipt) -> None:
     """A PR outside the batch. If its head already contains main's tip and
     its required checks passed there, its own PR run tested exactly the tree
@@ -2997,6 +3033,9 @@ class GitHubBatch:
             complete = complete and cost.complete
         return RunCost(sum(known), complete) if known else RunCost(None, False)
 
+    def status(self, member: Member, state: str, description: str) -> None:
+        raise NotImplementedError
+
     def land_single(self, member: Member) -> None:
         name = worktree_for(member.branch)
         if name is None:
@@ -3094,6 +3133,10 @@ def run_batch(numbers: list[int], dry_run: bool, argv: list[str]) -> None:
             ops.close(receipt)
             receipt.update(finished=datetime.now().astimezone().isoformat(timespec="seconds"))
         say(f"receipt {receipt.path}")
+
+
+def admit_main(argv: list[str]) -> int:
+    raise NotImplementedError
 
 
 def parse_args(argv: list[str]) -> tuple[list[str], bool, bool] | None:

@@ -232,7 +232,8 @@ class FakeGitHub:
         # Reads GitHub fails, by kind, each with the failures left: "branch"
         # (a branch's open PRs), "rules" (main's rules), "state" (PR_STATE),
         # "view" (`gh pr view <number>`), "open" (every open PR), "runs" (`gh
-        # run list`), "jobs" (a run's jobs), "annotations" (a job's).
+        # run list`), "jobs" (a run's jobs), "annotations" (a job's), "batch"
+        # (BATCH_PR), "status" (a commit status's post).
         self.failing: dict[str, int] = {}
         # Reads GitHub fails, by kind, until the clock's seconds given.
         self.failing_until: dict[str, float] = {}
@@ -254,6 +255,9 @@ class FakeGitHub:
         ]
         self.calls: list[tuple[str, ...]] = []
         self.said: list[str] = []
+        # The `merge-train/admitted` statuses posted on each commit, oldest
+        # first: (state, description). A failing "status" read fails a post.
+        self.statuses: dict[str, list[tuple[str, str]]] = {}
         self.origin = origin
         self.work = work
         if origin is not None and work is not None:
@@ -315,6 +319,7 @@ class FakeGitHub:
             "isDraft": pr.draft,
             "baseRefName": pr.base,
             "headRefName": pr.branch,
+            "headRefOid": self.head(pr),
             "labels": self.labels(pr),
             "autoMergeRequest": {"enabledAt": "2026-12-18T09:00:00Z", "mergeMethod": "SQUASH"}
             if pr.auto_merge
@@ -584,6 +589,8 @@ class FakeGitHub:
                 self.on_read(self, number)
                 if "labels(first:" not in query and self.fails("state"):
                     return BAD_GATEWAY
+                if "labels(first:" in query and self.fails("batch"):
+                    return BAD_GATEWAY
                 pr = self.prs.get(number)
                 view = (
                     None
@@ -595,6 +602,8 @@ class FakeGitHub:
                 return {"data": {"repository": {"pullRequest": view}}}
             case ("api", "-X", "PUT", path, *rest) if path.endswith(("/merge", "/merge-async")):
                 return self.rest_merge(int(path.split("/")[-2]), rest)
+            case ("api", "-X", "POST", path, *rest) if "/statuses/" in path:
+                return self.post_status(path.rsplit("/", 1)[-1], rest)
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
                 return BAD_GATEWAY if self.fails("rules") else self.rules
             case ("api", path) if "/actions/runs/" in path and path.split("&")[0].endswith("/jobs?per_page=100"):
@@ -717,6 +726,25 @@ class FakeGitHub:
             raise subprocess.TimeoutExpired(("gh", "api"), train.GH_TIMEOUT_S)
         return {"sha": self.squash(pr, sha, title.removesuffix(f" (#{number})"))}
 
+    def post_status(self, sha: str, rest: list[str]) -> object:
+        """`POST /statuses/{sha}`: GitHub keeps every status posted on a commit."""
+        if self.fails("status"):
+            return BAD_GATEWAY
+        for key in ("state", "context", "description"):
+            at = next(i for i, arg in enumerate(rest) if arg.startswith(f"{key}="))
+            # -F reads a value starting with @ from a file and turns true or 12 into JSON types.
+            assert rest[at - 1] == "-f", f"gh api {key} not passed as a string with -f: {rest}"
+        assert self.field(rest, "context") == train.ADMITTED, f"a status of another context: {rest}"
+        state, description = self.field(rest, "state") or "", self.field(rest, "description") or ""
+        assert state in {"pending", "success", "failure", "error"}, f"GitHub has no status state {state!r}"
+        assert len(description) <= 140, f"GitHub refuses a description over 140 characters: {description!r}"
+        self.statuses.setdefault(sha, []).append((state, description))
+        return {"state": state}
+
+    def status(self, sha: str) -> tuple[str, str] | None:
+        """The newest `merge-train/admitted` status on `sha`, as a ruleset reads it."""
+        return (self.statuses.get(sha) or [None])[-1]
+
     def dispatch(self, branch: str) -> str:
         run_id = 100 + len(self.dispatched)
         made = {
@@ -762,6 +790,7 @@ class FakeOps:
         self.pr_costs: dict[int, train.RunCost] = {}  # PR → what its own CI runs used
         self.fail_local = False
         self.gated_locally: list[str] = []  # the tree each local gate ran on
+        self.statuses: list[tuple[int, str, str, str]] = []  # (PR, head, state, description), in order
 
     def main_head(self):
         return self.main
@@ -839,6 +868,9 @@ class FakeOps:
 
     def land_single(self, member):
         self.single.append(member.number)
+
+    def status(self, member, state, description):
+        self.statuses.append((member.number, member.head, state, description))
 
     def pr_cost(self, member):
         return self.pr_costs.get(member.number, train.RunCost(None, False))

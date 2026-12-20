@@ -938,3 +938,125 @@ def test_an_unanswered_merge_then_closed_is_refused(world: World, path: str) -> 
         batch(world, [1, 2]) if path == "batch" else direct(world, [1, 2])
     assert world.main() == base
     assert world.gh.prs[2].state == "OPEN"
+
+
+# --- the admitted status (#14) ---------------------------------------------------
+
+ADMITTED = ("success", "admitted for merge")
+
+
+def test_a_single_train_queues_each_pr_then_admits_its_tested_head_before_arming(world: World) -> None:
+    first_a = git(world.pr(7, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+    first_b = git(world.pr(8, "b", "b.txt", "B\n"), "rev-parse", "HEAD")
+    assert train.main(["a", "b"]) == 0
+    tested_b = world.gh.prs[8].head
+    assert tested_b != first_b  # rebased onto #7's merge, so a new head
+    assert world.gh.statuses[first_a] == [("pending", "queued, 1st"), ADMITTED]
+    assert world.gh.statuses[first_b] == [("pending", "queued, 2nd")]
+    assert world.gh.statuses[tested_b] == [ADMITTED]
+    posts = [i for i, call in enumerate(world.gh.calls) if "/statuses/" in " ".join(call)]
+    arms = [i for i, call in enumerate(world.gh.calls) if call[1:3] == ("pr", "merge")]
+    assert posts[-1] < arms[-1] and posts[1] < arms[0]
+
+
+def test_a_pr_held_before_admission_is_failed_on_its_tested_head_and_so_is_the_queue_behind_it(
+    world: World,
+) -> None:
+    first_a = git(world.pr(7, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+    first_b = git(world.pr(8, "b", "b.txt", "B\n"), "rev-parse", "HEAD")
+    first_c = git(world.pr(9, "c", "c.txt", "C\n"), "rev-parse", "HEAD")
+    world.gh.push_to("main", "m.txt", "M\n", "someone else's change")
+
+    def findings_once_pushed(gh: FakeGitHub, number: int) -> None:
+        pr = gh.prs[7]
+        if number == 7 and gh.head(pr) != first_a and not pr.reviews:
+            commit = {"oid": gh.head(pr)}
+            pr.reviews.append(
+                {"author": {"login": "reviewer"}, "state": "CHANGES_REQUESTED", "body": "", "commit": commit}
+            )
+
+    world.gh.on_read = findings_once_pushed
+    assert train.main(["a", "b", "c"]) == 1
+    tested = world.gh.head(world.gh.prs[7])
+    assert tested != first_a
+    stop = f"#7: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on"
+    assert world.gh.statuses[first_a] == [("pending", "queued, 1st")]
+    assert world.gh.statuses[tested] == [("failure", f"held: {stop}")]
+    for first, place in ((first_b, "2nd"), (first_c, "3rd")):
+        assert world.gh.statuses[first] == [
+            ("pending", f"queued, {place}"),
+            ("failure", f"held: the train stopped before it: {stop}"),
+        ]
+
+
+def test_a_pr_held_before_its_push_is_failed_on_githubs_head(world: World) -> None:
+    first = git(world.pr(7, "a", "f.txt", "mine\n"), "rev-parse", "HEAD")
+    world.gh.push_to("main", "f.txt", "theirs\n", "a conflicting change")
+    with pytest.raises(Stop, match="rebase conflict"):
+        train.land_held("a", False)
+    assert world.gh.statuses == {first: [("failure", "held: #7: rebase conflict")]}
+
+
+def test_a_stop_after_the_merge_leaves_the_merged_head_admitted(world: World) -> None:
+    tested = git(world.pr(7, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+    world.gh.tamper.add(7)
+    with pytest.raises(Stop, match="tree differs"):
+        train.land_held("a", False)
+    assert world.gh.statuses == {tested: [ADMITTED]}
+
+
+def test_a_push_after_admission_leaves_the_new_head_without_the_status(world: World) -> None:
+    tested = git(world.pr(7, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+    pushed: list[str] = []
+
+    def push(gh: FakeGitHub, pr: FakePR) -> None:
+        if not pushed:
+            pr.checks = pending_checks()
+            pushed.append(gh.push_to("feat/a", "late.txt", "untested\n", "a late change"))
+
+    after_arming(world, push)
+    with pytest.raises(Stop) as stopped:
+        train.land_held("a", False)
+    assert world.gh.status(pushed[0]) is None
+    assert world.gh.statuses[tested] == [ADMITTED, ("failure", f"held: {stopped.value}")]
+
+
+def test_a_failed_post_never_stops_the_train(world: World) -> None:
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.failing["status"] = 10**6
+    land("a", ask_coderabbit=False)
+    assert world.gh.prs[7].state == "MERGED"
+    assert any(line.startswith("couldn't post merge-train/admitted success") for line in world.gh.said)
+
+
+def test_a_batch_posts_pending_then_admitted_on_each_tested_head(world: World) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    heads = {n: world.member(n).head for n in (1, 2)}
+    receipt = Receipt(world.base / "receipt.json", {})
+    ops = GitHubBatch(dry_run=False)
+    try:
+        train.land_batch_held([world.member(n) for n in (1, 2)], [], ops, receipt)
+    finally:
+        ops.close(receipt)
+    for n in (1, 2):
+        assert world.gh.statuses[heads[n]] == [("pending", "in batch receipt"), ADMITTED]
+
+
+def test_a_batchs_single_lands_through_the_single_train_waiting_for_mains_ci(world: World) -> None:
+    """Its head doesn't contain main's tip, so the single-PR train rebases and
+    lands it: a PR of a batch is never the fix for main's red."""
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    first = world.member(1).head
+    world.gh.push_to("main", "m.txt", "M\n", "someone else's change")
+    receipt = Receipt(world.base / "receipt.json", {})
+    ops = GitHubBatch(dry_run=False)
+    try:
+        train.land_batch_held([], [world.member(1)], ops, receipt)
+    finally:
+        ops.close(receipt)
+    tested = world.gh.prs[1].head
+    assert world.gh.prs[1].state == "MERGED"
+    assert tested != first
+    assert not any("fixes main" in line for line in world.gh.said)
+    assert world.gh.statuses == {first: [("pending", "queued, 1st")], tested: [ADMITTED]}

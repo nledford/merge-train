@@ -2,6 +2,7 @@
 
     merge-train run ARGS...            was  train.py ARGS...  (worktrees, --batch [--dry-run])
     merge-train run --test             the shipped test suite, against the installed package
+    merge-train admit PR               admit one PR for a hand merge (the merge-train/admitted status)
     merge-train open-pr ARGS...        was  open_pr.py ARGS...
     merge-train verify ARGS...         was  verify.py ARGS...
     merge-train cr-wait ARGS...        was  cr_wait.py ARGS...
@@ -54,6 +55,12 @@ def _run(argv: list[str]) -> int:
     return train.main(argv)
 
 
+def _admit(argv: list[str]) -> int:
+    from merge_train import train
+
+    return train.admit_main(argv)
+
+
 def _open_pr(argv: list[str]) -> int:
     from merge_train import open_pr
 
@@ -96,6 +103,7 @@ def _script(name: str) -> Callable[[list[str]], int]:
 
 COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "run": _run,
+    "admit": _admit,
     "open-pr": _open_pr,
     "verify": _verify,
     "cr-wait": _cr_wait,

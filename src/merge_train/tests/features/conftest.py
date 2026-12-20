@@ -3,6 +3,7 @@ stepped through the fake GitHub and the scripted batch (train_fakes)."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ class Outcome:
     main_conflicts: set[int] = field(default_factory=set)
     found: dict | None = None
     required: frozenset[str] | None = None
+    exit_code: int | None = None
 
 
 @pytest.fixture
@@ -408,6 +410,15 @@ def _push_after(outcome: Outcome, number: int) -> None:
 
 @when("the batch lands")
 def _lands(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    land_scripted(outcome, tmp_path, monkeypatch, train.land_batch)
+
+
+@when("the batch lands, posting the admitted status")
+def _lands_posting(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    land_scripted(outcome, tmp_path, monkeypatch, train.land_batch_held)
+
+
+def land_scripted(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, land) -> None:
     monkeypatch.setattr(train, "say", lambda _: None)
     ops = FakeOps(outcome.verdicts, on_ci=outcome.on_ci, conflict_at=outcome.conflict_at)
     merge = ops.merge
@@ -421,7 +432,7 @@ def _lands(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     ops.merge = merge_then_someone_pushes
     outcome.ops = ops
     try:
-        train.land_batch(members(*outcome.batch), [], ops, Receipt(tmp_path / "receipt.json", {}))
+        land(members(*outcome.batch), [], ops, Receipt(tmp_path / "receipt.json", {}))
     except Stop as stop:
         outcome.stop = stop
 
@@ -898,3 +909,63 @@ def _required_fallback(outcome: Outcome) -> None:
 @then(parsers.parse('the train stops with "{text}"'))
 def _stops(outcome: Outcome, text: str) -> None:
     assert outcome.stop is not None and text in str(outcome.stop), outcome.stop
+
+
+# --- the admitted status (#14) -----------------------------------------------------
+
+
+def statuses_of(outcome: Outcome, number: int) -> list[tuple[str, str]]:
+    return [(state, why) for n, _, state, why in landed(outcome).statuses if n == number]
+
+
+@then(parsers.re(r"PRs (?P<text>.+) were pending in the batch, then admitted in turn"))
+def _pending_then_admitted(outcome: Outcome, text: str) -> None:
+    prs = numbers(text)
+    ops = landed(outcome)
+    assert [(n, state) for n, _, state, _ in ops.statuses] == [
+        *((n, "pending") for n in prs),
+        *((n, "success") for n in prs),
+    ]
+    assert {why for _, _, state, why in ops.statuses if state == "pending"} == {"in batch receipt"}
+
+
+@then(parsers.parse("PR #{number:d} is admitted"))
+def _admitted(outcome: Outcome, number: int) -> None:
+    assert statuses_of(outcome, number)[-1] == ("success", "admitted for merge")
+
+
+@then(parsers.parse('PR #{number:d} is held with "{text}"'))
+def _held(outcome: Outcome, number: int, text: str) -> None:
+    state, why = statuses_of(outcome, number)[-1]
+    assert state == "failure"
+    assert why.startswith("held: ")
+    assert text in why
+
+
+@when(parsers.parse("someone admits PR #{number:d} for a hand merge"))
+def _admit(gh: FakeGitHub, outcome: Outcome, number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "TRAIN_LOCK", tmp_path / "state" / "train.lock")
+    monkeypatch.setattr(train, "TRAIN_LOG", tmp_path / "state" / "train.log")
+    monkeypatch.setattr(train, "RECEIPTS", tmp_path / "receipts")
+    outcome.exit_code = train.admit_main([str(number)])
+
+
+@then(parsers.parse("PR #{number:d}'s head is admitted for a hand merge"))
+def _hand_admitted(gh: FakeGitHub, outcome: Outcome, number: int) -> None:
+    assert outcome.exit_code == 0
+    assert gh.status(gh.head(gh.prs[number])) == ("success", "admitted for a hand merge")
+
+
+@then(parsers.parse('PR #{number:d}\'s head is held with "{text}"'))
+def _hand_held(gh: FakeGitHub, outcome: Outcome, number: int, text: str) -> None:
+    assert outcome.exit_code == 1
+    assert gh.status(gh.head(gh.prs[number])) == ("failure", text)
+
+
+@then(parsers.re(r"the (?P<what>admission|refusal) of PR #(?P<number>\d+) is recorded in a receipt"))
+def _admit_receipt(gh: FakeGitHub, what: str, number: str, tmp_path: Path) -> None:
+    (path,) = (tmp_path / "receipts").glob(f"*-admit-{number}.json")
+    receipt = json.loads(path.read_text())
+    assert (receipt["kind"], receipt["pr"]) == ("admit", int(number))
+    assert receipt["head"] == gh.head(gh.prs[int(number)])
+    assert receipt["admitted"] is (what == "admission")
