@@ -1728,3 +1728,23 @@ def test_the_prs_own_squash_seen_on_main_before_github_says_merged_is_waited_for
     assert "#7 merged; main holds the tested tree" in gh.said
     assert DISARM not in gh.calls
     assert gh.status(tested) == ("success", "admitted for merge")
+
+
+def test_a_pr_lands_beside_a_branch_whose_name_ends_in_its_own(world: World) -> None:
+    """`git ls-remote origin refs/heads/feat/a` also lists a/refs/heads/feat/a,
+    sorted first: the push's lease is still on the PR's own head."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    world.gh.push_to("main", "m.txt", "m\n", "main moves")
+    git(wt, "commit", "-q", "--allow-empty", "-m", "another")
+    git(wt, "push", "-q", "origin", "HEAD:refs/heads/a/refs/heads/feat/a")
+    git(wt, "reset", "-q", "--hard", "HEAD~1")
+    assert train.main(["a"]) == 0, world.gh.said
+    assert "#7 merged; main holds the tested tree" in world.gh.said
+
+
+def test_a_batchs_read_of_mains_tip_is_mains_own_beside_a_branch_named_a_refs_heads_main(world: World) -> None:
+    """#73's re-read before a direct merge: a branch sorting before main
+    whose name ends in /refs/heads/main never reads as main's tip."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    git(wt, "push", "-q", "origin", "HEAD:refs/heads/a/refs/heads/main")
+    assert GitHubBatch(dry_run=False).main_head() == world.main()
