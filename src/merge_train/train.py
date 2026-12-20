@@ -1885,9 +1885,9 @@ def outside_moved(pr: int, tested: str, base: str, tip: str, again: bool, armed:
     old head, and record the outside merge. Whether GitHub merged the PR
     first (the tree check then names the outside merge); otherwise the PR
     lands once more, and a second move (`again`) stops the train."""
-    post_admitted(tested, "failure", f"held: main moved outside the train to {tip[:9]}; landing it again")
     if armed and turn_off(pr, f"#{pr}: main moved outside the train{' again,' if again else ''} to {tip[:9]}"):
         return True
+    post_admitted(tested, "failure", f"held: main moved outside the train to {tip[:9]}; landing it again")
     _armed.discard(pr)
     outside = outside_merge(tip)
     said = f"main moved outside the train{' again,' if again else ''} to {tip[:9]} ({outside_description(outside)})"
