@@ -1394,7 +1394,7 @@ def test_main_unreadable_while_armed_is_said_once(world: World, monkeypatch: pyt
     monkeypatch.setattr(train, "main_tip", lambda wt: None)
     events = train.ArmedListener(7, world.root, "b" * 40)
     for _ in range(3):
-        events.wait(200)
+        events.wait_watching(200)
     assert [line for line in said if "main" in line] == [
         "#7: can't read main's tip while it is armed; the train goes on reading it"
     ]
@@ -1526,7 +1526,7 @@ def test_a_merge_asked_is_waited_for_when_main_moves_before_github_merges_it(
 
     monkeypatch.setattr(gh, "rest_merge", accept)
     # Main's watch sees nothing during a wait: the move shows at the next look.
-    monkeypatch.setattr(train.ArmedListener, "wait", lambda self, timeout: train.time.sleep(timeout))
+    monkeypatch.setattr(train.ArmedListener, "wait_watching", lambda self, timeout: train.time.sleep(timeout))
     gh.on_read = read
     assert train.main(["a"]) == 1
     (outside,) = moved
@@ -1691,10 +1691,10 @@ def test_a_wait_after_main_has_moved_sleeps_its_time_rather_than_reading_main_ag
 
     monkeypatch.setattr(train, "main_tip", moved)
     events = train.ArmedListener(7, world.root, "b" * 40)
-    events.wait(200)
+    events.wait_watching(200)
     assert events.moved == "c" * 40
     start, before = world.gh.clock.monotonic(), len(reads)
-    events.wait(200)
+    events.wait_watching(200)
     assert world.gh.clock.monotonic() - start == 200
     assert len(reads) - before <= 200 // train.MAIN_WATCH_S + 1
 
@@ -1780,6 +1780,6 @@ def test_a_pr_github_merged_before_an_outside_merge_keeps_its_admitted_status(wo
 def test_an_armed_wait_with_main_unmoved_takes_its_whole_time(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(train, "main_tip", lambda wt: "b" * 40)
     events = train.ArmedListener(7, world.root, "b" * 40)
-    events.wait(train.MAIN_WATCH_S + 0.5)
+    events.wait_watching(train.MAIN_WATCH_S + 0.5)
     assert world.gh.clock.monotonic() == train.MAIN_WATCH_S + 0.5
     assert events.moved is None

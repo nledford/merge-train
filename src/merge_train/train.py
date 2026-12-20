@@ -471,9 +471,10 @@ class Listener:
 
 class ArmedListener(Listener):
     """The Listener of an armed PR, which also watches main (#63): GitHub
-    merges an armed PR onto whatever main is, untested. Each `wait` reads
-    main's tip at once, then every MAIN_WATCH_S, and ends early, with
-    `moved` set, once main's tip isn't `base`, the main the PR was tested on."""
+    merges an armed PR onto whatever main is, untested. Each `wait_watching`
+    reads main's tip at once, then every MAIN_WATCH_S, and ends early, with
+    `moved` set, once main's tip first isn't `base`, the main the PR was
+    tested on, or on an event."""
 
     def __init__(self, pr: int, wt: Path, base: str) -> None:
         super().__init__(pr)
@@ -494,20 +495,18 @@ class ArmedListener(Listener):
             self.moved = tip
         return self.moved is not None
 
-    def wait(self, timeout: float) -> bool:
-        # `land` reads `moved`, never what this returns: a flipped return is
-        # an equivalent mutant on each `return` below.
+    def wait_watching(self, timeout: float) -> None:
         end = time.monotonic() + timeout
         while True:
             # Only a new move ends the wait early: once main moved, a wait still takes its time.
             if self.moved is None and self.look():
-                return True  # pragma: no mutate
+                return
             left = end - time.monotonic()
-            if left <= 0:  # pragma: no mutate (`<= 1` only ends a wait with under a second left that second early)
-                return False  # pragma: no mutate
+            if left <= 0:
+                return
             if super().wait(min(left, MAIN_WATCH_S)):
                 self.look()  # an event: main may have moved with it
-                return True  # pragma: no mutate
+                return
 
 
 @contextlib.contextmanager
@@ -1809,7 +1808,7 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
             left = deadline - time.monotonic()
             if left <= 0:
                 raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
-            events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
+            events.wait_watching(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
             if events.moved is not None and not asked:
                 break
             # A merge asked: wait for it; its tree check names any outside merge.
