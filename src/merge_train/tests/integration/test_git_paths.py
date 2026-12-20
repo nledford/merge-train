@@ -1694,3 +1694,37 @@ def test_a_wait_after_main_has_moved_sleeps_its_time_rather_than_reading_main_ag
     events.wait(200)
     assert world.gh.clock.monotonic() - start == 200
     assert len(reads) - before <= 200 // train.MAIN_WATCH_S + 1
+
+
+def test_the_prs_own_squash_seen_on_main_before_github_says_merged_is_waited_for(world: World) -> None:
+    """main's watch sees #7's squash before GitHub's API says #7 merged: the
+    train reads the PR until it says merged, with #7 still counted armed,
+    then checks main's tree; no false "tree differs" stop."""
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    gh = world.gh
+    gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+    clock, sleep = gh.clock, gh.clock.sleep
+    lag: list[str] = []
+    armed_while_lagging: list[bool] = []
+
+    def sleep_then_squash(seconds: float) -> None:
+        sleep(seconds)
+        pr = gh.prs[7]
+        if pr.auto_merge and pr.state == "OPEN" and not lag:
+            lag.append(gh.squash(pr, gh.head(pr), pr.title))
+            pr.state, pr.merge_commit = "OPEN", None  # the API doesn't show the merge yet
+
+    def read(fake: FakeGitHub, number: int) -> None:
+        if number == 7 and lag and fake.prs[7].state == "OPEN":
+            armed_while_lagging.append(7 in train._armed)
+            if len(armed_while_lagging) == 2:
+                fake.prs[7].state, fake.prs[7].merge_commit, fake.prs[7].auto_merge = "MERGED", lag[0], False
+
+    clock.sleep = sleep_then_squash
+    gh.on_read = read
+    tested = git(wt, "rev-parse", "HEAD")
+    assert train.main(["a"]) == 0, gh.said
+    assert armed_while_lagging == [True, True]
+    assert "#7 merged; main holds the tested tree" in gh.said
+    assert DISARM not in gh.calls
+    assert gh.status(tested) == ("success", "admitted for merge")
