@@ -1845,8 +1845,14 @@ def main_tip(wt: Path) -> str | None:
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
-    tip = done.stdout.partition("\t")[0].strip() if done.returncode == 0 else ""
-    return tip or None
+    if done.returncode != 0:
+        return None
+    # ls-remote lists every ref whose name ends in the pattern (a/refs/heads/main too): keep main's own line.
+    main = f"\trefs/heads/{MAIN}"
+    for line in done.stdout.splitlines():
+        if line.endswith(main):
+            return line.removesuffix(main) or None
+    return None
 
 
 def own_merge(wt: Path, tip: str, base: str, tested: str) -> bool:
