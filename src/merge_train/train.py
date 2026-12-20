@@ -499,7 +499,8 @@ class ArmedListener(Listener):
         # an equivalent mutant on each `return` below.
         end = time.monotonic() + timeout
         while True:
-            if self.look():
+            # Only a new move ends the wait early: once main moved, a wait still takes its time.
+            if self.moved is None and self.look():
                 return True  # pragma: no mutate
             left = end - time.monotonic()
             if left <= 0:  # pragma: no mutate (`<= 1` only ends a wait with under a second left that second early)
