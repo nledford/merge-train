@@ -479,7 +479,7 @@ class ArmedListener(Listener):
         super().__init__(pr)
         self.pr, self.wt, self.base = pr, wt, base
         self.moved: str | None = None
-        self.unread_said = False
+        self.unread_said = False  # pragma: no mutate (None reads as not said, as False does)
 
     def look(self) -> bool:
         """Read main's tip; whether it moved off `base` (then `moved`). A
@@ -1726,7 +1726,6 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
             raise Stop(f"#{pr}: main moved again, to {tip[:9]}, before the merge was armed")
         post_admitted(tested, "failure", f"held: main moved to {tip[:9]} before the merge was armed; landing it again")
         say(f"#{pr}: main moved to {tip[:9]} before the merge was armed; landing it again on the new main")
-        run("git", "fetch", "-q", "origin", cwd=wt)
         land(name, ask_coderabbit, fixes_main, again=True)
         return
     # Admitted: every check the train makes before a merge passed on `tested`.
@@ -1839,8 +1838,9 @@ def main_tip(wt: Path) -> str | None:
             cwd=wt,
             capture_output=True,
             text=True,
-            stdin=subprocess.DEVNULL,
-            check=False,
+            # ls-remote reads nothing on stdin, and a credential prompt reads the terminal, not stdin.
+            stdin=subprocess.DEVNULL,  # pragma: no mutate
+            check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
             timeout=GH_TIMEOUT_S,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -1852,14 +1852,17 @@ def main_tip(wt: Path) -> str | None:
 def own_merge(wt: Path, tip: str, base: str, tested: str) -> bool:
     """Whether main's new `tip` is the PR's own squash: on `base`, with the
     tested tree. Read with git alone, before any API call (Review63)."""
-    run("git", "fetch", "-q", "origin", cwd=wt)
-    parent = run("git", "rev-parse", "--verify", "-q", f"{tip}^", cwd=wt, check=False)
+    run("git", "fetch", "origin", cwd=wt)
+    try:
+        parent = run("git", "rev-parse", f"{tip}^", cwd=wt)
+    except Stop:  # a commit with no parent
+        return False
     if parent != base:
         return False
     return run("git", "rev-parse", f"{tip}^{{tree}}", cwd=wt) == run("git", "rev-parse", f"{tested}^{{tree}}", cwd=wt)
 
 
-def outside_moved(pr: int, tested: str, base: str, tip: str, again: bool, armed: bool = True) -> bool:
+def outside_moved(pr: int, tested: str, base: str, tip: str, again: bool, armed: bool) -> bool:
     """main moved to `tip` outside the train while `pr` was armed on
     `tested`: turn the merge off and confirm it off (`turn_off`), hold the
     old head, and record the outside merge. Whether GitHub merged the PR
@@ -1903,8 +1906,8 @@ def turn_off(pr: int, moved: str) -> bool:
     except Stop as failed:
         failure = failed
     try:
-        view = read_retrying(f"#{pr}'s merge", lambda: merge_view(pr), then="")
-    except Stop:
+        view = read_retrying(f"#{pr}'s merge", lambda: merge_view(pr))
+    except Stop:  # its message is dropped: the stop below says the turn-off isn't confirmed
         view = {}
     state = view.get("state")
     if state == "MERGED":
