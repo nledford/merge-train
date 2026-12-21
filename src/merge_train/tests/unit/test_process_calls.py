@@ -26,15 +26,22 @@ class Recorder:
         return subprocess.CompletedProcess(args, self.codes.pop(0) if self.codes else 0, self.out, "")
 
 
-def test_git_runs_in_the_checkout_unattended_and_reads_its_failures(monkeypatch: pytest.MonkeyPatch) -> None:
-    recorder = Recorder(0, 1)
-    monkeypatch.setattr(train.subprocess, "run", recorder)
+def test_git_runs_in_the_checkout_unless_told_another_folder_and_reads_its_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[tuple[str, ...], Path | None]] = []
+    codes = [0, 1]
+
+    def git_call(args: tuple[str, ...], cwd: Path | None) -> subprocess.CompletedProcess:
+        calls.append((args, cwd))
+        return subprocess.CompletedProcess(args, codes.pop(0), "", "")
+
+    monkeypatch.setattr(train, "git_call", git_call)
     train.git("status", "--short")
     assert train.git("merge-base", "--is-ancestor", "a", "b", cwd=Path("/wt"), check=False).returncode == 1
-    unattended = {"capture_output": True, "text": True, "stdin": subprocess.DEVNULL, "check": False}
-    assert recorder.calls == [
-        (("git", "status", "--short"), {"cwd": train.ROOT, **unattended}),
-        (("git", "merge-base", "--is-ancestor", "a", "b"), {"cwd": Path("/wt"), **unattended}),
+    assert calls == [
+        (("git", "status", "--short"), train.ROOT),
+        (("git", "merge-base", "--is-ancestor", "a", "b"), Path("/wt")),
     ]
 
 

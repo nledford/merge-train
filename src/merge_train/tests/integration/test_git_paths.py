@@ -8,17 +8,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
+import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from train_fakes import FakeGitHub, FakePR, World, git, green_run, job, passed_checks
+from train_fakes import FakeGitHub, FakePR, World, git, green_run, job, passed_checks, stub_git
 
 from merge_train import train
-from merge_train.train import GitHubBatch, Member, Receipt, Stop, land, land_batch
+from merge_train.train import GitHubBatch, Member, NoAnswer, Receipt, Stop, land, land_batch
 
 DISARM = ("gh", "pr", "merge", "7", "--disable-auto")
 
@@ -1397,15 +1400,286 @@ def test_main_moving_between_the_rebase_and_the_arming_lands_the_pr_again(world:
 def test_a_read_of_mains_tip_that_hangs_is_unknown_within_its_time_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    shim = tmp_path / "bin" / "git"
-    shim.parent.mkdir()
-    shim.write_text("#!/bin/sh\nexec sleep 30\n")
-    shim.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{shim.parent}:{os.environ['PATH']}")
-    monkeypatch.setattr(train, "GH_TIMEOUT_S", 1)
+    stub_git(tmp_path / "bin", monkeypatch, "ls-remote*", "exec sleep 12")
     started = time.monotonic()
     assert train.main_tip(tmp_path) is None
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 8
+
+
+# --- git calls to GitHub that hang, and git output past the cap (#72) -------------
+
+
+@pytest.mark.parametrize(
+    ("call", "named"),
+    [
+        (lambda wt: train.run("git", "fetch", "-q", "origin", cwd=wt), "git fetch -q"),
+        (lambda wt: train.git("fetch", "-q", "origin", "main", cwd=wt), "git fetch -q"),
+        (lambda wt: train.remote_head(wt, "main"), "git ls-remote origin"),
+        (lambda wt: train.git("push", "-q", "origin", "HEAD:refs/heads/x", cwd=wt), "git push -q"),
+    ],
+    ids=["run fetch", "git fetch", "ls-remote", "push"],
+)
+def test_a_git_call_to_github_that_hangs_gives_no_answer_within_its_time_limit(
+    world: World, monkeypatch: pytest.MonkeyPatch, call: Callable[[Path], object], named: str
+) -> None:
+    stub_git(world.base / "git-stub", monkeypatch, "fetch*|ls-remote*|push*", "exec sleep 12")
+    started = time.monotonic()
+    with pytest.raises(NoAnswer) as unanswered:
+        call(world.root)
+    assert str(unanswered.value) == f"`{named}` gave no answer in 0.5 s"
+    assert time.monotonic() - started < 8
+
+
+def test_a_local_git_call_has_no_time_limit(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a call to GitHub is cut short: a slow local one runs to its end."""
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", 'sleep 1; exec "$REAL" "$@"')
+    assert train.run("git", "rev-parse", "HEAD", cwd=world.root) == git(world.root, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("stream", ["", ">&2"], ids=["stdout", "stderr"])
+def test_a_git_call_that_writes_past_the_cap_is_stopped_at_the_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch, stream: str
+) -> None:
+    """A local call, with no time limit, is stopped as soon as it passes the
+    cap, not when it ends."""
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", f"head -c 5000 /dev/zero {stream}; exec sleep 12")
+    monkeypatch.setattr(train, "OUTPUT_CAP", 1000)
+    started = time.monotonic()
+    with pytest.raises(Stop) as stopped:
+        train.run("git", "rev-parse", "HEAD", cwd=world.root)
+    assert str(stopped.value) == "`git rev-parse HEAD` wrote more than 1000 bytes; stopped it"
+    assert time.monotonic() - started < 8
+
+
+def test_git_output_up_to_the_cap_is_read_whole(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", "head -c 1000 /dev/zero | tr '\\0' a; exit")
+    monkeypatch.setattr(train, "OUTPUT_CAP", 1000)
+    assert train.run("git", "rev-parse", "HEAD", cwd=world.root) == "a" * 1000
+
+
+def test_git_output_that_isnt_utf8_is_read_with_replacement_characters(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", "printf 'a\\377b'; printf 'c\\377d' >&2; exit 1")
+    done = train.git("rev-parse", "HEAD", cwd=world.root, check=False)
+    assert (done.stdout, done.stderr) == ("a\ufffdb", "c\ufffdd")
+
+
+def test_killing_a_git_call_whose_process_group_has_ended_is_harmless() -> None:
+    """The time limit can fire just as the call ends: its group may be gone."""
+    proc = subprocess.Popen(("true",), start_new_session=True)
+    os.waitpid(proc.pid, 0)  # ended and reaped behind Popen's back: its group is gone
+    train.kill_group(proc)
+
+
+@pytest.mark.parametrize("refusal", [PermissionError, ProcessLookupError])
+def test_killing_a_group_the_system_says_is_gone_is_harmless(
+    monkeypatch: pytest.MonkeyPatch, refusal: type[OSError]
+) -> None:
+    """Linux says a gone group is gone (ProcessLookupError); macOS refuses
+    one whose processes ended but weren't waited for (PermissionError)."""
+
+    def killpg(pid: int, sig: int) -> None:
+        raise refusal
+
+    monkeypatch.setattr(train.os, "killpg", killpg)
+    proc = subprocess.Popen(("true",), start_new_session=True)
+    train.kill_group(proc)
+    proc.wait()
+
+
+HELPER = "perl -MPOSIX -e 'POSIX::setsid(); sleep 12' >&2 &"
+
+
+def test_a_git_call_to_github_whose_helper_holds_its_output_gives_no_answer_within_its_limit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A helper in a session of its own outlives the killed call and keeps
+    stderr open: the call still ends within its time limit and the drain."""
+    stub_git(world.base / "git-stub", monkeypatch, "fetch*", f"{HELPER} exec sleep 12")
+    monkeypatch.setattr(train, "DRAIN_S", 1)
+    started = time.monotonic()
+    with pytest.raises(NoAnswer) as unanswered:
+        train.run("git", "fetch", "-q", "origin", cwd=world.root)
+    assert str(unanswered.value) == "`git fetch -q` gave no answer in 0.5 s"
+    assert time.monotonic() - started < 6
+
+
+def test_a_local_git_call_whose_helper_holds_its_output_stops_after_the_drain(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", f"{HELPER} echo abc; exit")
+    monkeypatch.setattr(train, "DRAIN_S", 1)
+    started = time.monotonic()
+    with pytest.raises(Stop) as stopped:
+        train.run("git", "rev-parse", "HEAD", cwd=world.root)
+    assert str(stopped.value) == "`git rev-parse HEAD` ended, but its output stayed open past 1 s"
+    assert time.monotonic() - started < 6
+    # The readers the helper still holds are daemon threads: they never keep the train's process alive.
+    held = [t for t in threading.enumerate() if t.name == "git output"]
+    assert held and all(t.daemon for t in held)
+
+
+def test_a_git_call_closes_the_copies_of_its_pipes(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each copy is closed after it was made: Popen's own closes may have freed the same numbers before.
+    events: list[tuple[str, int]] = []
+    dup, close = os.dup, os.close
+
+    def copy(fd: int) -> int:
+        events.append(("copy", dup(fd)))
+        return events[-1][1]
+
+    def shut(fd: int) -> None:
+        events.append(("close", fd))
+        close(fd)
+
+    monkeypatch.setattr(train.os, "dup", copy)
+    monkeypatch.setattr(train.os, "close", shut)
+    train.run("git", "rev-parse", "HEAD", cwd=world.root)
+    copies = [(i, fd) for i, (kind, fd) in enumerate(events) if kind == "copy"]
+    assert len(copies) == 2
+    assert all(("close", fd) in events[i + 1 :] for i, fd in copies), events
+
+
+def test_a_git_call_interrupted_while_it_runs_is_killed(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl-C while git runs: its process group is killed, so leaving the
+    call (which waits for the process) takes no longer than the kill."""
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", "exec sleep 12")
+    wait = subprocess.Popen.wait
+    interrupted: list[bool] = []
+
+    def interrupt(proc: subprocess.Popen, timeout: float | None = None) -> int:
+        if not interrupted:
+            interrupted.append(True)
+            raise KeyboardInterrupt
+        return wait(proc, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupt)
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        train.run("git", "rev-parse", "HEAD", cwd=world.root)
+    assert time.monotonic() - started < 6
+
+
+def test_a_helper_holding_a_git_calls_output_never_holds_the_trains_exit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The threads that read a call's output never keep the train's
+    process alive after it is done."""
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", f"{HELPER} echo abc; exit")
+    script = (
+        "from merge_train import train\n"
+        "train.DRAIN_S = 0.5\n"
+        "try:\n"
+        f"    train.run('git', 'rev-parse', 'HEAD', cwd={str(world.root)!r})\n"
+        "except train.Stop as stop:\n"
+        "    print(stop)\n"
+    )
+    package = Path(train.__file__).resolve().parent.parent
+    env = {**os.environ, "PYTHONPATH": str(package)}
+    started = time.monotonic()
+    command = (sys.executable, "-c", script)
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30, check=False)
+    assert "stayed open" in done.stdout, done.stdout + done.stderr
+    assert time.monotonic() - started < 8
+
+
+def test_a_branch_delete_that_hangs_ends_the_cleanup_and_says_so(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    wt = world.pr(7, "a", "a.txt", "A\n")
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin --delete*", "exec sleep 12")
+    train.clean_up(wt, "feat/a", 7)
+    assert world.gh.said[-1] == "#7 cleanup stopped: `git push -q` gave no answer in 0.5 s"
+
+
+def test_a_train_branch_delete_that_hangs_is_said_and_the_batch_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin --delete*", "exec sleep 12")
+    assert GitHubBatch(dry_run=False).drop("train/x") is None
+    assert world.gh.said[-1] == "couldn't delete train/x: `git push -q` gave no answer in 0.5 s"
+
+
+def test_a_refused_train_branch_delete_says_gits_message(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin --delete*", "echo 'error: refused' >&2; exit 1")
+    assert GitHubBatch(dry_run=False).drop("train/x") is None
+    assert world.gh.said[-1] == "couldn't delete train/x: error: refused"
+
+
+def train_branches(world: World) -> list[str]:
+    return [b for b in git(world.origin, "branch", "--format=%(refname:short)").split() if b.startswith("train/")]
+
+
+def test_a_batch_push_that_hangs_before_it_reaches_github_stops_the_batch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin *:refs/heads/train/*", "exec sleep 12")
+    with pytest.raises(Stop) as stopped:
+        batch(world, [1, 2])
+    assert re.fullmatch(r"GitHub's head of train/\S+ isn't the built commit", str(stopped.value)), stopped.value
+    assert any(
+        re.fullmatch(r"`git push -q` gave no answer in 0\.5 s; reading train/\S+'s head", s) for s in world.gh.said
+    )
+    assert [world.gh.prs[n].state for n in (1, 2)] == ["OPEN", "OPEN"]
+    assert not any("couldn't delete" in s for s in world.gh.said), world.gh.said
+
+
+BYPASSED = "echo 'remote: Bypassed rule violations for refs/heads/train' >&2"
+
+
+def test_a_batch_push_that_bypassed_a_rule_leaves_no_train_branch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The branch is recorded before its push, so the stop deletes it."""
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin *:refs/heads/train/*", f'"$REAL" "$@"; {BYPASSED}')
+    with pytest.raises(Stop) as stopped:
+        batch(world, [1, 2])
+    assert re.fullmatch(r"push of train/\S+ failed or bypassed a rule: remote: Bypassed .*", str(stopped.value))
+    assert train_branches(world) == []
+
+
+def test_a_batch_push_that_bypassed_a_rule_then_hung_stops_the_batch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    hang = f'"$REAL" "$@"; {BYPASSED}; exec sleep 12'
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin *:refs/heads/train/*", hang)
+    with pytest.raises(Stop) as stopped:
+        batch(world, [1, 2])
+    assert re.fullmatch(r"the push of train/\S+ bypassed a rule, then gave no answer", str(stopped.value)), stopped
+    assert train_branches(world) == []
+    assert [world.gh.prs[n].state for n in (1, 2)] == ["OPEN", "OPEN"]
+
+
+def test_a_refused_batch_push_stops_the_batch_with_the_end_of_gits_message(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    refuse = "head -c 100 /dev/zero | tr '\\0' x >&2; head -c 300 /dev/zero | tr '\\0' y >&2; exit 1"
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin *:refs/heads/train/*", refuse)
+    with pytest.raises(Stop) as stopped:
+        batch(world, [1, 2])
+    assert re.fullmatch(r"push of train/\S+ failed or bypassed a rule: y{300}", str(stopped.value)), stopped.value
+    assert not any("couldn't delete" in s for s in world.gh.said), world.gh.said
+
+
+def test_a_batch_push_that_reached_github_and_then_hung_lands_the_batch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin *:refs/heads/train/*", '"$REAL" "$@"; exec sleep 12')
+    receipt, _ = batch(world, [1, 2])
+    assert json.loads(receipt.path.read_text())["outcome"] == "landed"
+    assert any(
+        re.fullmatch(r"`git push -q` gave no answer in 0\.5 s; reading train/\S+'s head", s) for s in world.gh.said
+    )
+    assert train_branches(world) == []
 
 
 def test_main_unreadable_while_armed_is_said_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -17,6 +17,8 @@ import dataclasses
 import itertools
 import json
 import re
+import shlex
+import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -35,6 +37,7 @@ CHECK_MAC = "Check (macos-latest)"
 UI_AGG = "UI journeys (Chromium, axe-core, keyboard)"
 MUT_AGG = "Mutation testing (changed code)"
 REAL_RUN = subprocess.run
+REAL_GIT = shutil.which("git") or "git"
 BAD_GATEWAY = subprocess.CompletedProcess(("gh",), 1, "", "HTTP 502: Bad Gateway")
 # A rollup query's `... on CheckRun { … }` and `... on StatusContext { … }`
 # fragments: GitHub answers only the fields a query names.
@@ -914,6 +917,23 @@ def members(*numbers: int) -> list[Member]:
 
 def git(cwd: Path, *args: str) -> str:
     return REAL_RUN(("git", *args), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def stub_git(folder: Path, monkeypatch: pytest.MonkeyPatch, when: str, does: str) -> None:
+    """A `git` first on PATH, in `folder`: it runs `does` (shell, `$REAL`
+    naming the real git) when its arguments match the `case` pattern
+    `when` (its spaces literal), and is the real git once `does` ends
+    without exiting. The train's time limit for git calls to GitHub is cut
+    to 0.5 s."""
+    stub = folder / "git"
+    folder.mkdir(parents=True, exist_ok=True)
+    when = when.replace(" ", "\\ ")
+    stub.write_text(
+        f'#!/bin/sh\nREAL={shlex.quote(REAL_GIT)}\ncase "$*" in\n  {when}) {does} ;;\nesac\nexec "$REAL" "$@"\n'
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{train.os.environ['PATH']}")
+    monkeypatch.setattr(train, "GIT_TIMEOUT_S", 0.5)
 
 
 class World:
