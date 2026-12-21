@@ -1270,7 +1270,7 @@ def test_main_moving_between_reads_of_the_pr_is_seen_within_a_minute_with_no_rea
     assert seen[moved + 1][1] - seen[moved][1] < train.MAIN_WATCH_S
 
 
-def test_a_merged_pr_github_shows_no_merge_commit_for_stops_at_the_tree_check_naming_nothing(world: World) -> None:
+def test_a_merged_pr_github_shows_no_merge_commit_for_stops_saying_so(world: World) -> None:
     world.pr(7, "a", "a.txt", "A\n")
 
     def merged_without_commit(gh: FakeGitHub, pr: FakePR) -> None:
@@ -1278,7 +1278,7 @@ def test_a_merged_pr_github_shows_no_merge_commit_for_stops_at_the_tree_check_na
 
     after_arming(world, merged_without_commit)
     assert train.main(["a"]) == 1
-    assert stopped_with(world, "#7 merged, but main's tree differs from the tested one; check before the next")
+    assert stopped_with(world, "#7 merged, but GitHub names no merge commit for it; check before the next")
     assert outside_receipts(world) == []
 
 
@@ -1579,7 +1579,7 @@ def test_a_helper_holding_a_git_calls_output_never_holds_the_trains_exit(
 def test_a_branch_delete_that_hangs_ends_the_cleanup_and_says_so(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     wt = world.pr(7, "a", "a.txt", "A\n")
     stub_git(world.base / "git-stub", monkeypatch, "push -q origin --delete*", "exec sleep 12")
-    train.clean_up(wt, "feat/a", 7)
+    train.clean_up(wt, "feat/a", 7, git(wt, "rev-parse", "HEAD"))
     assert world.gh.said[-1] == "#7 cleanup stopped: `git push -q` gave no answer in 0.5 s"
 
 
