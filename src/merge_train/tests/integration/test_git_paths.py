@@ -775,6 +775,26 @@ def test_a_batch_tests_the_combined_tree_then_merges_each_pr_pinned_to_its_head(
     assert not train.BATCH_WT.exists()
 
 
+def test_a_batch_whose_read_of_mains_tip_fails_once_reads_it_again_and_lands(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    tip = train.main_tip
+    failed: list[Path] = []
+
+    def fail_once(wt: Path) -> str | None:
+        if not failed:
+            failed.append(wt)
+            return None
+        return tip(wt)
+
+    monkeypatch.setattr(train, "main_tip", fail_once)
+    receipt, _ = batch(world, [1, 2])
+    assert json.loads(receipt.path.read_text())["outcome"] == "landed"
+    assert "couldn't read main's tip; retrying" in world.gh.said
+
+
 def test_a_head_pushed_during_the_combined_run_merges_nothing(world: World) -> None:
     world.pr(1, "a", "a.txt", "A\n", draft=False)
     world.pr(2, "b", "b.txt", "B\n", draft=False)
