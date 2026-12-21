@@ -239,9 +239,10 @@ class FakeGitHub:
         self.unreadable: set[int] = set()  # PRs whose `gh pr view <number>` fails
         # Reads GitHub fails, by kind, each with the failures left: "branch"
         # (a branch's open PRs), "rules" (main's rules), "state" (PR_STATE),
-        # "view" (`gh pr view <number>`), "open" (every open PR), "runs" (`gh
-        # run list`), "jobs" (a run's jobs), "annotations" (a job's), "batch"
-        # (BATCH_PR), "status" (a commit status's post).
+        # "view" (`gh pr view <number>`), "last" (a branch's PRs in any
+        # state), "open" (every open PR), "runs" (`gh run list`), "jobs" (a
+        # run's jobs), "annotations" (a job's), "batch" (BATCH_PR), "status"
+        # (a commit status's post).
         self.failing: dict[str, int] = {}
         # Reads GitHub fails, by kind, until the clock's seconds given.
         self.failing_until: dict[str, float] = {}
@@ -332,6 +333,7 @@ class FakeGitHub:
             "autoMergeRequest": {"enabledAt": "2026-12-18T09:00:00Z", "mergeMethod": "SQUASH"}
             if pr.auto_merge
             else None,
+            "state": pr.state,
             "isCrossRepository": pr.fork is not None,
             "headRepositoryOwner": {"id": "U_1", "login": pr.fork or train.REPO[0]},
         }
@@ -500,7 +502,7 @@ class FakeGitHub:
             0,
             {"--state", "--limit", "--json", "--head"},
             set(),
-            {"--state": "open", "--limit": "200", "--json": None},
+            {"--state": None, "--limit": "200", "--json": None},
         ),
         ("pr", "view"): (1, {"--json", "--jq"}, set(), {"--json": None}),
         ("pr", "ready"): (1, set(), set(), {}),
@@ -685,9 +687,14 @@ class FakeGitHub:
                 return {"number": pr.number, "state": pr.state, "autoMergeRequest": self.listed(pr)["autoMergeRequest"]}
             case ("pr", "list", *rest):
                 head = self.flag(rest, "--head")
-                if self.fails("branch" if head is not None else "open"):
+                every = self.flag(rest, "--state") == "all"
+                if self.fails("last" if every else "branch" if head is not None else "open"):
                     return BAD_GATEWAY
-                return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN" and head in {None, pr.branch}]
+                return [
+                    self.listed(pr)
+                    for pr in self.prs.values()
+                    if (every or pr.state == "OPEN") and head in {None, pr.branch}
+                ]
             case ("pr", "ready", number, *_):
                 self.prs[int(number)].draft = False
                 return ""
