@@ -98,10 +98,17 @@ def test_process_cwd_on_macos_reads_lsofs_name_field(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(train.subprocess, "run", answers)
     monkeypatch.setattr(train.sys, "platform", "darwin")
     assert train.process_cwd(42) == Path("/Users/me/repo/.worktrees/a b")
-    assert answers.calls == [(("lsof", "-a", "-d", "cwd", "-p", "42", "-Fn"), READ)]
+    # -b and -w: lsof never blocks on a hung mount's stat, nor warns about it;
+    # the timeout bounds the rest.
+    lsof = ("lsof", "-b", "-w", "-a", "-d", "cwd", "-p", "42", "-Fn")
+    assert answers.calls == [(lsof, {**READ, "timeout": 10})]
 
 
-@pytest.mark.parametrize("answer", ["", "p42\nfcwd\n", FileNotFoundError("lsof")], ids=["gone", "no name", "no lsof"])
+@pytest.mark.parametrize(
+    "answer",
+    ["", "p42\nfcwd\n", FileNotFoundError("lsof"), subprocess.TimeoutExpired("lsof", 10)],
+    ids=["gone", "no name", "no lsof", "lsof hung"],
+)
 def test_process_cwd_on_macos_is_unknown_when_lsof_names_no_folder(
     monkeypatch: pytest.MonkeyPatch, answer: str | Exception
 ) -> None:
@@ -143,6 +150,74 @@ def test_in_repository_is_the_checkout_and_the_worktrees_folder_by_real_path(
     assert train.in_repository(tmp_path / "link" / "crates")
     assert not train.in_repository(tmp_path / "repo-other")
     assert not train.in_repository(tmp_path)
+
+
+def test_in_repository_counts_a_folder_removed_from_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux's /proc names a removed working folder as `<path> (deleted)`:
+    the process still runs in the checkout."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setattr(train, "ROOT", root)
+    monkeypatch.setattr(train, "WORKTREES", tmp_path / "no-worktrees-yet")
+    assert train.in_repository(root / "crates (deleted)")
+    assert not train.in_repository(tmp_path / "gone")
+
+
+def test_in_repository_matches_a_checkout_configured_in_another_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "Repo"
+    (root / "crates").mkdir(parents=True)
+    if not (tmp_path / "repo").exists():
+        pytest.skip("a case-sensitive file system: another case names another folder")
+    monkeypatch.setattr(train, "ROOT", tmp_path / "repo")
+    monkeypatch.setattr(train, "WORKTREES", tmp_path / "repo" / ".worktrees")
+    assert train.in_repository(root / "crates")
+    assert not train.in_repository(tmp_path)
+
+
+class Tree:
+    """`ps -o ppid= -p <pid>` over a fake process tree: each pid's parent."""
+
+    def __init__(self, parents: dict[int, int]) -> None:
+        self.parents = parents
+        self.asked: list[int] = []
+
+    def __call__(self, args, **kwargs) -> subprocess.CompletedProcess:
+        assert (tuple(args[:4]), kwargs) == (("ps", "-o", "ppid=", "-p"), READ)
+        pid = int(args[-1])
+        self.asked.append(pid)
+        parent = self.parents.get(pid)
+        return subprocess.CompletedProcess(args, 0, "" if parent is None else f"  {parent}\n", "")
+
+
+def test_lineage_is_the_train_and_its_ancestors_up_to_init(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1 init -> 2 a session leader -> 300 `bash -c 'just quick-ci && merge-train run …'` -> 4000 the train
+    tree = Tree({4000: 300, 300: 2, 2: 1, 1: 0, 999: 300})
+    monkeypatch.setattr(train.subprocess, "run", tree)
+    monkeypatch.setattr(train.os, "getpid", lambda: 4000)
+    assert train.lineage() == {4000, 300, 2}
+    assert tree.asked == [4000, 300, 2]
+
+
+def test_lineage_ends_where_ps_names_no_parent_or_a_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train.os, "getpid", lambda: 4000)
+    monkeypatch.setattr(train.subprocess, "run", Tree({4000: 300}))
+    assert train.lineage() == {4000, 300}
+    looped = Tree({4000: 300, 300: 4000})
+    monkeypatch.setattr(train.subprocess, "run", looped)
+    assert train.lineage() == {4000, 300}
+    assert looped.asked == [4000, 300]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "said"),
+    [(0, "less than a minute"), (59.9, "less than a minute"), (60, "1 min"), (119, "1 min"), (120, "2 min")],
+)
+def test_whole_minutes(seconds: float, said: str) -> None:
+    assert train.whole_minutes(seconds) == said
 
 
 def test_wait_idle_with_no_busy_pattern_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

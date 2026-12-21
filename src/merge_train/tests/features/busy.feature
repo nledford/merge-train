@@ -27,6 +27,23 @@ Feature: Busy checks
     And it says "no busy check left after 3 min; going on" once
     And the train waited 210 seconds
 
+  Scenario: A wait under a minute says so
+    Given "just test" runs as pid 4242 in the repository's checkout for 20 seconds
+    When the train waits for busy checks
+    Then it says "no busy check left after less than a minute; going on" once
+    And the train waited 30 seconds
+
+  Scenario: The train's own ancestors don't hold it
+    A wrapper that runs a check and then the train, in the checkout, matches
+    the busy pattern for as long as the train runs.
+
+    Given "bash -c just quick-ci && merge-train run" runs as pid 4242, the train's own parent, in the repository's checkout for 30 minutes
+    And "just quick-ci" runs as pid 99, the train's own grandparent, in the repository's checkout for 30 minutes
+    And "just lint" runs as pid 5151 in a worktree of the repository for 2 minutes
+    When the train waits for busy checks
+    Then it says "waiting for a busy check in this repository to end: just lint (pid 5151)" once
+    And the train waited 2 minutes
+
   Scenario: Busy checks running together are each named
     Given "just lint" runs as pid 4242 in a worktree of the repository for 5 minutes
     And "just test" runs as pid 5151 in the repository's checkout for 2 minutes
@@ -34,7 +51,7 @@ Feature: Busy checks
     Then it says "waiting for a busy check in this repository to end: just lint (pid 4242), just test (pid 5151)" once
     And the train waited 5 minutes
 
-  Scenario: A busy check whose folder can't be read is said once, and doesn't hold the train
+  Scenario: A busy check whose folder can't be read is said once per wait, and doesn't hold the train
     A process whose working folder the train can't read (it ended, or another
     user owns it) isn't counted: counting it could hold the train for hours
     with no way to tell where the check runs.

@@ -1098,6 +1098,8 @@ class Processes:
     root: Path
     elsewhere: Path
     running: list[tuple[train.BusyProcess, float]] = field(default_factory=list)
+    # The train's own process and its ancestors.
+    lineage: set[int] = field(default_factory=lambda: {7000})
     # The clock when the train starts waiting: not zero, so a wait's length
     # is told apart from the clock's reading.
     start: float = 3000.0
@@ -1112,6 +1114,7 @@ def processes(gh: FakeGitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(train, "BUSY", "just (test|lint|mutants)")
     monkeypatch.setattr(train, "ROOT", found.root)
     monkeypatch.setattr(train, "WORKTREES", found.root / ".worktrees")
+    monkeypatch.setattr(train, "lineage", lambda: set(found.lineage))
     monkeypatch.setattr(
         train,
         "busy_processes",
@@ -1122,10 +1125,15 @@ def processes(gh: FakeGitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 @given(
     parsers.re(
-        r'"(?P<command>[^"]+)" runs as pid (?P<pid>\d+) in (?P<where>.+) for (?P<amount>\d+) (?P<unit>minutes|seconds)'
+        r'"(?P<command>[^"]+)" runs as pid (?P<pid>\d+)(?P<own>, the train\'s own \w+,)? in (?P<where>.+) '
+        r"for (?P<amount>\d+) (?P<unit>minutes|seconds)"
     )
 )
-def _busy_runs(processes: Processes, command: str, pid: str, where: str, amount: str, unit: str) -> None:
+def _busy_runs(
+    processes: Processes, command: str, pid: str, own: str | None, where: str, amount: str, unit: str
+) -> None:
+    if own:
+        processes.lineage.add(int(pid))
     folder = {
         "another repository": processes.elsewhere,
         "a worktree of the repository": processes.root / ".worktrees" / "feat-a",

@@ -1354,6 +1354,10 @@ def in_repository(cwd: Path) -> bool:
     return any(real.is_relative_to(folder.resolve()) for folder in (ROOT, WORKTREES))
 
 
+def lineage() -> set[int]:
+    raise NotImplementedError
+
+
 def whole_minutes(seconds: float) -> str:
     return f"{int(seconds) // 60} min"
 
