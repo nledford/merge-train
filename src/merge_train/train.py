@@ -165,8 +165,17 @@ EVENTS = ",".join(
     f"com.github.pull_request.{e}.v1"
     for e in ("state.changed", "head.changed", "check_suite.status.changed", "review.submitted")
 )
-# Another heavy check running, which the local gate waits out; none when empty.
+# Another heavy check running in this repository, which the local gate waits
+# out (`wait_idle`); none when empty. It looks every BUSY_POLL_S, says so
+# again every BUSY_SAY_S, and past BUSY_CAP_S (longer than Ladderback's
+# slowest check, mutants) says the check may have hung, still waiting.
 BUSY = CONFIG.busy
+BUSY_POLL_S = 30
+BUSY_SAY_S = 10 * 60
+BUSY_CAP_S = 2 * 3600
+BUSY_COMMAND_CHARS = 200
+# lsof's read of a process's folder; one that doesn't answer in time is unknown.
+BUSY_READ_S = 10
 
 
 class Stop(Exception):
@@ -1283,9 +1292,160 @@ def remote_head(wt: Path, branch: str) -> str:
     return ref_id(listing, branch) or ""
 
 
-def wait_idle() -> None:
-    while BUSY and subprocess.run(("pgrep", "-f", BUSY), capture_output=True, check=False).returncode == 0:
-        time.sleep(30)
+@dataclass(frozen=True)
+class BusyProcess:
+    """A process `BUSY` matches: its PID, its command line (cut to
+    BUSY_COMMAND_CHARS) and its working folder, None when it can't be read."""
+
+    pid: int
+    command: str
+    cwd: Path | None
+
+
+def busy_processes() -> list[BusyProcess]:
+    """Every process `BUSY` matches (pgrep -f), with its command line and
+    folder. One that ended between pgrep's listing and ps's read (ps prints
+    nothing) isn't listed."""
+    listed = subprocess.run(
+        ("pgrep", "-f", BUSY), capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
+    )
+    found = []
+    for line in listed.stdout.split():
+        if not line.isdigit():
+            continue
+        shown = subprocess.run(
+            ("ps", "-o", "command=", "-p", line), capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
+        )
+        command = shown.stdout.strip()
+        if command:
+            found.append(BusyProcess(int(line), command[:BUSY_COMMAND_CHARS], process_cwd(int(line))))
+    return found
+
+
+def process_cwd(pid: int) -> Path | None:
+    """A process's working folder: /proc on Linux, lsof elsewhere (macOS has
+    no /proc). None when it can't be read: the process ended, another user
+    owns it, or lsof is missing."""
+    if sys.platform == "linux":
+        try:
+            return Path(os.readlink(f"/proc/{pid}/cwd"))
+        except OSError:
+            return None
+    try:
+        listed = subprocess.run(
+            # -b: never stat a mount that may hang (an NFS one); -w: no
+            # warnings about what -b skipped. The timeout bounds the rest.
+            ("lsof", "-b", "-w", "-a", "-d", "cwd", "-p", str(pid), "-Fn"),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            timeout=BUSY_READ_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    # -Fn prints one field per line, each led by its kind: `n` is the name.
+    for line in listed.stdout.splitlines():
+        if line.startswith("n"):
+            return Path(line.removeprefix("n"))
+    return None
+
+
+def identity(folder: Path) -> tuple[int, int] | None:
+    """A folder's file identity (device, inode), None when it can't be read."""
+    try:
+        found = folder.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def in_repository(cwd: Path) -> bool:
+    """Whether a folder is in this train's repository: it or a folder above
+    it is the configured checkout or its worktrees folder, by file identity,
+    not spelling: a symlink, macOS's /tmp (/private/tmp) and a root
+    configured in another case on a case-insensitive file system all match.
+    A folder that no longer exists (/proc's `<path> (deleted)`) is judged by
+    the folders above it."""
+    roots = {identity(ROOT), identity(WORKTREES)} - {None}
+    return any(identity(folder) in roots for folder in (cwd, *cwd.parents))
+
+
+def lineage() -> set[int]:
+    """This process and its ancestors up to init (`ps -o ppid=`): a wrapper
+    such as `bash -c 'just quick-ci && merge-train run …'` matches the busy
+    pattern for as long as the train runs, and must never hold it. Ends where
+    ps names no parent, or at a PID already met."""
+    found: set[int] = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in found:
+        found.add(pid)
+        shown = subprocess.run(
+            ("ps", "-o", "ppid=", "-p", str(pid)), capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
+        )
+        parent = shown.stdout.strip()
+        if not parent.isdigit():
+            return found
+        pid = int(parent)
+    return found
+
+
+def whole_minutes(seconds: float) -> str:
+    minutes = int(seconds) // 60
+    return f"{minutes} min" if minutes else "less than a minute"
+
+
+def wait_idle(tell=None) -> None:
+    """Wait while a heavy check (`BUSY`) runs in this repository (#87): a
+    train once waited 20+ min, silent, on another project's `just mutants`.
+    It says what it waits for when the wait starts, every BUSY_SAY_S while it
+    lasts (past BUSY_CAP_S, that the check may have hung), and when it ends.
+
+    The train's own process and its ancestors (`lineage`) never hold it. A
+    match whose folder can't be read is said once per wait and not waited for:
+    counting it would hold the train, maybe for hours, on a process it can't
+    place (one that ended since pgrep listed it, or another user's); the cost
+    is a gate that may run beside a heavy check it couldn't place, which
+    slows the gate but can't make it pass."""
+    tell = tell or say
+    if not BUSY:
+        return
+    started: float | None = None
+    said_at: float  # set with `started`, when the wait starts
+    unread: set[int] = set()
+    own = lineage()
+    while True:
+        holding = []
+        for found in busy_processes():
+            if found.pid in own:
+                continue
+            if found.cwd is None:
+                if found.pid not in unread:
+                    unread.add(found.pid)
+                    tell(
+                        f"can't read the working folder of pid {found.pid} ({found.command}), "
+                        "so the train doesn't wait for it"
+                    )
+            elif in_repository(found.cwd):
+                holding.append(found)
+        now = time.monotonic()
+        if not holding:
+            if started is not None:
+                tell(f"no busy check left after {whole_minutes(now - started)}; going on")
+            return
+        names = ", ".join(f"{found.command} (pid {found.pid})" for found in holding)
+        if started is None:
+            started = said_at = now
+            tell(f"waiting for a busy check in this repository to end: {names}")
+        elif now - said_at >= BUSY_SAY_S:
+            said_at = now
+            hung = (
+                f", past the {BUSY_CAP_S // 3600} h a check takes: stop it if it hung"
+                if now - started >= BUSY_CAP_S
+                else ""
+            )
+            tell(f"still waiting after {whole_minutes(now - started)} for {names}{hung}")
+        time.sleep(BUSY_POLL_S)
 
 
 def tag(pr: int | str) -> str:

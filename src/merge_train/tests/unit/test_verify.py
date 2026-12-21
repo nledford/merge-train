@@ -244,3 +244,23 @@ def test_with_no_target_variable_a_worktree_keeps_the_inherited_environment(monk
     env = worktree_env(Path("/r/.worktrees/q-a"), inherited)
     assert env == {"PATH": "/bin"}
     assert env is not inherited
+
+
+def test_a_recipe_waiting_for_a_busy_check_says_so_in_verifys_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+
+    from merge_train import train, verify
+
+    running = [train.BusyProcess(9, "just lint", train.ROOT)]
+    monkeypatch.setattr(train, "BUSY", "just lint")
+    monkeypatch.setattr(train, "busy_processes", lambda: list(running))
+    monkeypatch.setattr(train, "lineage", set)
+    monkeypatch.setattr(train.time, "sleep", lambda _: running.clear())
+    monkeypatch.setattr(train, "say", lambda line: pytest.fail(f"said to the train's log: {line}"))
+    monkeypatch.setattr(verify, "OUT", tmp_path)
+    monkeypatch.setattr(verify.subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 0))
+    verify.recipe(verify.Run(tmp_path / "wt", "origin/main"), "lint", "lint")
+    out = capsys.readouterr().out
+    assert "verify: waiting for a busy check in this repository to end: just lint (pid 9) (" in out
