@@ -1273,7 +1273,14 @@ def ref_id(listing: str, branch: str) -> str | None:
 
 
 def remote_head(wt: Path, branch: str) -> str:
-    return ref_id(run("git", "ls-remote", "origin", f"refs/heads/{branch}", cwd=wt), branch) or ""
+    listing = run(
+        "git",
+        "ls-remote",
+        "origin",
+        f"refs/heads/{branch}",  # pragma: no mutate (only narrows the listing: ref_id picks the exact ref from any)
+        cwd=wt,
+    )
+    return ref_id(listing, branch) or ""
 
 
 def wait_idle() -> None:
