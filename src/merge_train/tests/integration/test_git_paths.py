@@ -1803,3 +1803,28 @@ def test_an_armed_wait_with_main_unmoved_takes_its_whole_time(world: World, monk
     events.wait_watching(train.MAIN_WATCH_S + 0.5)
     assert world.gh.clock.monotonic() == train.MAIN_WATCH_S + 0.5
     assert events.moved is None
+
+
+@pytest.mark.parametrize(("alive", "poll"), [(True, train.FALLBACK_POLL_S), (False, train.POLL_S)], ids=["up", "down"])
+def test_an_armed_pr_is_read_every_ten_minutes_with_events_else_every_90_s(
+    world: World, monkeypatch: pytest.MonkeyPatch, alive: bool, poll: int
+) -> None:
+    """With the event listener up, a read of the PR is only a safety net for
+    a missed event; with it down, reads are the train's only way to see the merge."""
+    world.pr(7, "a", "a.txt", "A\n")
+    world.gh.prs[7].checks = [{**c, "conclusion": None} for c in passed_checks(7)]
+    clock = world.gh.clock
+    reads: list[float] = []
+
+    def pass_on_the_second_read(gh: FakeGitHub, number: int) -> None:
+        if number == 7 and gh.prs[7].auto_merge:
+            reads.append(clock.monotonic())
+            if len(reads) == 2:
+                gh.prs[7].checks = None
+
+    monkeypatch.setattr(train.Listener, "alive", property(lambda self: alive))
+    # No event and main never moves: each wait takes its whole time.
+    monkeypatch.setattr(train.ArmedListener, "wait_watching", lambda self, timeout: train.time.sleep(timeout))
+    world.gh.on_read = pass_on_the_second_read
+    assert train.main(["a"]) == 0, world.gh.said
+    assert reads[1] - reads[0] == poll
