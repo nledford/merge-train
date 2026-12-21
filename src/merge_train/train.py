@@ -1813,13 +1813,12 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
                 break
             # A merge asked: wait for it; its tree check names any outside merge.
 
-    moved = events.moved
-    own = False
-    if moved is not None and not asked:
-        own = own_merge(wt, moved, base, tested)
-        if not own and not outside_moved(pr, tested, base, moved, again, armed=not by_hand):
-            land(name, ask_coderabbit, fixes_main, again=True)
-            return
+    # main's move while the train hadn't asked for the merge: GitHub's own squash, or an outside merge.
+    moved = None if asked else events.moved
+    own = moved is not None and own_merge(wt, moved, base, tested)
+    if moved is not None and not own and not outside_moved(pr, tested, base, moved, again, armed=not by_hand):
+        land(name, ask_coderabbit, fixes_main, again=True)
+        return
     if not own:
         _armed.discard(pr)  # GitHub said merged: nothing left armed to turn off
     _held.head = None  # pragma: no mutate (merged, nothing to hold: None and "" both post nothing)
