@@ -108,8 +108,10 @@ changed_paths = []
 # A command given the PR title that exits non-zero to refuse it; open-pr runs
 # it before opening a PR. Empty by default (no check).
 title = []
-# A regular expression; while `pgrep -f` matches it, another heavy check is
-# running and the gate waits. Empty by default (never waits).
+# A regular expression; while `pgrep -f` matches a process whose working
+# folder is the checkout or its worktrees, another heavy check is running and
+# the gate waits, saying for what. Another repository's processes don't hold
+# it. Empty by default (never waits).
 busy = ""
 # An environment variable set to <worktree>/target for each gate, so
 # worktrees never share build output (CARGO_TARGET_DIR for Rust). Empty by

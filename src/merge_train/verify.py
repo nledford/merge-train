@@ -272,7 +272,7 @@ def recipe(run: Run, step: str, *args: str) -> str:
     """Run a just recipe with stdin closed in the worktree's own target,
     logging to verify/<wt>-<step>.log."""
     log_path = OUT / f"{run.wt.name}-{step}.log"
-    wait_idle()
+    wait_idle(say)
     with log_path.open("w") as log:
         code = subprocess.run(
             ("just", *args),
