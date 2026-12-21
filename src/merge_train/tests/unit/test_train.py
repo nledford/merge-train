@@ -2,6 +2,7 @@
 
 import contextlib
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -2080,6 +2081,96 @@ def test_a_single_pr_behind_main_takes_the_single_pr_train(receipt: Receipt) -> 
     ops = FakeOps([])
     land_one(_members(4)[0], ops, receipt)
     assert ops.merged == [] and ops.single == [4]
+
+
+def test_a_direct_merge_isnt_made_once_main_moves_after_its_check(
+    receipt: Receipt, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#73: main's tip, read again just before the merge, has moved since
+    the PR was found to contain it: the direct merge's decision is stale,
+    and the single-PR train lands the PR instead, saying why."""
+    ops = FakeOps([])
+    ops.contains_tip = True
+    ops.heads_now[4] = "4" * 40
+    tips = ["1" * 40, "2" * 40]
+    ops.main_head = lambda: tips.pop(0) if len(tips) > 1 else tips[0]
+    land_batch([], _members(4), ops, receipt)
+    assert ops.merged == [] and ops.single == [4]
+    assert receipt.data["merges"] == [{"pr": 4, "verdict": "landed by the single-PR train (its own tree check)"}]
+    (row,) = receipt.data["comparison"]["prs"]
+    assert (row["batch"], row["why"]) == ("land-singly", "main moved to 222222222 before its direct merge")
+    assert "main moved to 222222222 since #4 was checked; it lands singly" in capsys.readouterr().out
+
+
+def test_an_outside_merge_leaves_a_receipt_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "RECEIPTS", tmp_path / "state" / "receipts")
+    outside = {"commit": "c" * 40, "pr": 9, "by": "alice"}
+    train.record_outside(7, "t" * 40, "b" * 40, outside, "landing again")
+    (path,) = (tmp_path / "state" / "receipts").iterdir()
+    assert path.name.endswith(f"-{'c' * 9}-outside-7.json")
+    receipt = json.loads(path.read_text())
+    assert datetime.fromisoformat(receipt.pop("at")).tzinfo is not None
+    assert receipt == {
+        "format": 1,
+        "kind": "outside-merge",
+        "pr": 7,
+        "tested": "t" * 40,
+        "base": "b" * 40,
+        "commit": "c" * 40,
+        "outside_pr": 9,
+        "merged_by": "alice",
+        "action": "landing again",
+    }
+
+
+def test_the_listener_says_whether_an_event_woke_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An event read wakes the merge wait to read the PR at once; a wait
+    that only timed out, or one with no listener running, doesn't."""
+    FakeGitHub(monkeypatch)
+    real = subprocess.Popen
+    script = {"event": "echo event; sleep 5", "quiet": "sleep 5"}
+    for kind, woke in (("event", True), ("quiet", False)):
+        monkeypatch.setattr(subprocess, "Popen", lambda args, kind=kind, **kw: real(("sh", "-c", script[kind]), **kw))
+        with train.Listener(7) as events:
+            assert events.alive
+            assert events.wait(2 if woke else 0.1) is woke
+    assert train.Listener(7).wait(1) is False
+
+
+@pytest.mark.parametrize(
+    ("known", "found"),
+    [
+        ({"c" * 40: (9, "alice")}, {"pr": 9, "by": "alice"}),
+        ({"c" * 40: (9, None)}, {"pr": 9, "by": None}),
+        ({"c" * 40: (None, "bob")}, {"pr": None, "by": "bob"}),
+        ({}, {"pr": None, "by": None}),
+    ],
+    ids=["merged", "merger-unknown", "pushed", "unread"],
+)
+def test_an_outside_merge_is_read_as_its_pr_and_who_made_it(
+    monkeypatch: pytest.MonkeyPatch, known: dict, found: dict
+) -> None:
+    """The PR's merger, else the commit's committer when no PR has it; a
+    failed read leaves both unknown, never stops the train."""
+    monkeypatch.setattr(train, "REPO", ("owner", "name"))
+    gh = FakeGitHub(monkeypatch)
+    gh.outside = known
+    assert train.outside_merge("c" * 40) == {"commit": "c" * 40, **found}
+
+
+@pytest.mark.parametrize(
+    ("pr", "by", "said"),
+    [
+        (9, "alice", "#9, merged by alice"),
+        (9, None, "#9, merged by someone unknown"),
+        (None, "bob", "no PR, pushed by bob"),
+        (None, None, "its PR and author unknown"),
+    ],
+)
+def test_an_outside_merge_names_its_pr_and_who_made_it_as_far_as_known(
+    pr: int | None, by: str | None, said: str
+) -> None:
+    assert train.outside_description({"pr": pr, "by": by}) == said
 
 
 class GitRepo:

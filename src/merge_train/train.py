@@ -157,6 +157,8 @@ RATE_LIMITED = "Review rate limited"
 RATE_WAIT = re.compile(r"available in (\d+) minutes?")
 POLL_S = 90  # when the event listener isn't running
 FALLBACK_POLL_S = 600  # with it: a safety net for events missed while it reconnects
+# How often main's tip is read while a PR is armed (#63): a git read, no API call.
+MAIN_WATCH_S = 60
 # CodeRabbit's review body on a PR with findings; a clean review has no such heading.
 ACTIONABLE = "## Actionable comments"
 EVENTS = ",".join(
@@ -442,10 +444,11 @@ class Listener:
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def wait(self, timeout: float) -> None:
+    def wait(self, timeout: float) -> bool:
+        """Wait up to `timeout`; whether an event (or the stream's end) woke it."""
         if not self.alive:
             time.sleep(timeout)
-            return
+            return False
         ready = self.sel.select(timeout)
         for key, _ in ready:
             try:
@@ -454,6 +457,7 @@ class Listener:
                 continue
             if data == b"":
                 self.sel.unregister(key.fileobj)
+        return bool(ready)
 
     def __exit__(self, *_: object) -> None:
         if self.proc is not None and self.proc.poll() is None:
@@ -463,6 +467,46 @@ class Listener:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.sel.close()
+
+
+class ArmedListener(Listener):
+    """The Listener of an armed PR, which also watches main (#63): GitHub
+    merges an armed PR onto whatever main is, untested. Each `wait_watching`
+    reads main's tip at once, then every MAIN_WATCH_S, and ends early, with
+    `moved` set, once main's tip first isn't `base`, the main the PR was
+    tested on, or on an event."""
+
+    def __init__(self, pr: int, wt: Path, base: str) -> None:
+        super().__init__(pr)
+        self.pr, self.wt, self.base = pr, wt, base
+        self.moved: str | None = None
+        self.unread_said = False  # pragma: no mutate (None reads as not said, as False does)
+
+    def look(self) -> bool:
+        """Read main's tip; whether it moved off `base` (then `moved`). A
+        failed read is unknown, said once while the PR is armed."""
+        tip = main_tip(self.wt)
+        if tip is None:
+            if not self.unread_said:
+                say(f"#{self.pr}: can't read main's tip while it is armed; the train goes on reading it")
+                self.unread_said = True
+            return False
+        if tip != self.base:
+            self.moved = tip
+        return self.moved is not None
+
+    def wait_watching(self, timeout: float) -> None:
+        end = time.monotonic() + timeout
+        while True:
+            # Only a new move ends the wait early: once main moved, a wait still takes its time.
+            if self.moved is None and self.look():
+                return
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            if super().wait(min(left, MAIN_WATCH_S)):
+                self.look()  # an event: main may have moved with it
+                return
 
 
 @contextlib.contextmanager
@@ -1217,9 +1261,26 @@ def watch() -> None:
         say(line)
 
 
+def ref_id(listing: str, branch: str) -> str | None:
+    """`branch`'s commit in `git ls-remote origin refs/heads/<branch>`'s
+    output, which lists every ref whose name ends in the pattern
+    (a/refs/heads/<branch> too): only the line naming the ref exactly."""
+    ref = f"\trefs/heads/{branch}"
+    for line in listing.splitlines():
+        if line.endswith(ref):
+            return line.removesuffix(ref) or None
+    return None
+
+
 def remote_head(wt: Path, branch: str) -> str:
-    out = run("git", "ls-remote", "origin", f"refs/heads/{branch}", cwd=wt)
-    return out.split("\t", 1)[0] if out else ""
+    listing = run(
+        "git",
+        "ls-remote",
+        "origin",
+        f"refs/heads/{branch}",  # pragma: no mutate (only narrows the listing: ref_id picks the exact ref from any)
+        cwd=wt,
+    )
+    return ref_id(listing, branch) or ""
 
 
 def wait_idle() -> None:
@@ -1615,7 +1676,9 @@ def land_held(name: str, ask_coderabbit: bool, fixes_main: bool) -> None:
         raise
 
 
-def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> None:
+def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, again: bool = False) -> None:
+    """Land the worktree's PR (`again`: once more, after main moved outside
+    the train while it was armed; #63)."""
     wt = WORKTREES / name
     if not wt.is_dir():
         raise Stop(f"{name}: no worktree")
@@ -1660,6 +1723,8 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> N
     if remote_head(wt, branch) != tested:
         raise Stop(f"#{pr}: GitHub's head isn't the tested head")
     _held.head = tested
+    if again:
+        post_admitted(tested, "pending", "landing again after a merge outside the train")
     if fixes_main:
         say(f"#{pr} fixes main: not waiting for main's CI on {base[:9]}")
     else:
@@ -1671,6 +1736,15 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> N
         view = read_retrying(f"#{pr}", lambda: pr_state(pr), then="; auto-merge not turned on")
         if coderabbit_verdict(view, tested) is Review.FINDINGS:
             raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    tip = main_tip(wt)
+    if tip is not None and tip != base:
+        # main moved since the rebase: arming now would merge onto a main nothing tested.
+        if again:
+            raise Stop(f"#{pr}: main moved again, to {tip[:9]}, before the merge was armed")
+        post_admitted(tested, "failure", f"held: main moved to {tip[:9]} before the merge was armed; landing it again")
+        say(f"#{pr}: main moved to {tip[:9]} before the merge was armed; landing it again on the new main")
+        land(name, ask_coderabbit, fixes_main, again=True)
+        return
     # Admitted: every check the train makes before a merge passed on `tested`.
     post_admitted(tested, "success", "admitted for merge")
     # Recorded before the call: GitHub may arm the merge and the call still
@@ -1701,8 +1775,10 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> N
     asked = False
 
     deadline = time.monotonic() + MERGE_DEADLINE_S
-    with Listener(pr) as events:
+    with ArmedListener(pr, wt, base) as events:
         while True:
+            if events.moved is None and events.look() and not asked:
+                break
             watch()
             view = pr_state(pr)
             if view is not None:  # None: a network or API error; ask again on the next wake
@@ -1720,6 +1796,8 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> N
                 if verdict is Wait.MERGED:
                     break
                 if by_hand and not asked and verdict is Wait.KEEP_WAITING and required_passed(view, required_names()):
+                    if events.look():
+                        break  # main moved: asking now would merge onto it, untested
                     try:
                         merge_async(pr, tested, view.get("title") or "")
                         asked = True
@@ -1737,22 +1815,195 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False) -> N
             left = deadline - time.monotonic()
             if left <= 0:
                 raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
-            events.wait(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
+            events.wait_watching(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
+            if events.moved is not None and not asked:
+                break
+            # A merge asked: wait for it; its tree check names any outside merge.
 
-    _armed.discard(pr)  # merged: nothing left armed to turn off
+    # main's move while the train hadn't asked for the merge: GitHub's own squash, or an outside merge.
+    moved = None if asked else events.moved
+    own = moved is not None and own_merge(wt, moved, base, tested)
+    if moved is not None and not own and not outside_moved(pr, tested, base, moved, again, armed=not by_hand):
+        land(name, ask_coderabbit, fixes_main, again=True)
+        return
+    if not own:
+        _armed.discard(pr)  # GitHub said merged: nothing left armed to turn off
     _held.head = None  # pragma: no mutate (merged, nothing to hold: None and "" both post nothing)
     try:
-        merged = read_retrying(f"#{pr}", lambda: pr_state(pr), then="").get("mergeCommit") or {}
+        # main's watch can see the PR's own squash before GitHub's API says it merged.
+        merged = read_retrying(f"#{pr}", lambda: merged_view(pr), then="").get("mergeCommit") or {}
     except Stop as unread:
         raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
+    _armed.discard(pr)
     run("git", "fetch", "-q", "origin", cwd=wt)
     same = (
         subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
     )
     if not same:
-        raise Stop(f"#{pr} merged, but main's tree differs from the tested one; check before the next")
+        named = outside_named(wt, merged.get("oid"), pr, tested, base)
+        raise Stop(f"#{pr} merged, but main's tree differs from the tested one{named}; check before the next")
     say(f"#{pr} merged; main holds the tested tree")
     clean_up(wt, branch, pr)
+
+
+def merged_view(pr: int) -> dict | None:
+    """The PR's state once GitHub says it merged; None before, or on a failed read."""
+    view = pr_state(pr)
+    return view if view is not None and view.get("state") == "MERGED" else None
+
+
+def main_tip(wt: Path) -> str | None:
+    """main's tip on GitHub, read with git (no API call, no rate limit);
+    None when it can't be read: unknown, read again at the next look."""
+    try:
+        done = subprocess.run(
+            ("git", "ls-remote", "origin", f"refs/heads/{MAIN}"),
+            cwd=wt,
+            capture_output=True,
+            text=True,
+            # ls-remote reads nothing on stdin, and a credential prompt reads the terminal, not stdin.
+            stdin=subprocess.DEVNULL,  # pragma: no mutate
+            check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
+            timeout=GH_TIMEOUT_S,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return ref_id(done.stdout, MAIN) if done.returncode == 0 else None
+
+
+def own_merge(wt: Path, tip: str, base: str, tested: str) -> bool:
+    """Whether main's new `tip` is the PR's own squash: on `base`, with the
+    tested tree. Read with git alone, before any API call (Review63)."""
+    run("git", "fetch", "origin", cwd=wt)
+    try:
+        parent = run("git", "rev-parse", f"{tip}^", cwd=wt)
+    except Stop:  # a commit with no parent
+        return False
+    if parent != base:
+        return False
+    return run("git", "rev-parse", f"{tip}^{{tree}}", cwd=wt) == run("git", "rev-parse", f"{tested}^{{tree}}", cwd=wt)
+
+
+def outside_moved(pr: int, tested: str, base: str, tip: str, again: bool, armed: bool) -> bool:
+    """main moved to `tip` outside the train while `pr` was armed on
+    `tested`: turn the merge off and confirm it off (`turn_off`), hold the
+    old head, and record the outside merge. Whether GitHub merged the PR
+    first (the tree check then names the outside merge); otherwise the PR
+    lands once more, and a second move (`again`) stops the train."""
+    if armed and turn_off(pr, f"#{pr}: main moved outside the train{' again,' if again else ''} to {tip[:9]}"):
+        return True
+    post_admitted(tested, "failure", f"held: main moved outside the train to {tip[:9]}; landing it again")
+    _armed.discard(pr)
+    outside = outside_merge(tip)
+    said = f"main moved outside the train{' again,' if again else ''} to {tip[:9]} ({outside_description(outside)})"
+    record_outside(pr, tested, base, outside, "stopped" if again else "landing again")
+    if again:
+        raise Stop(f"#{pr}: {said}; auto-merge turned off: the train lands a PR again only once")
+    say(f"#{pr}: {said}; auto-merge turned off, landing it again on the new main")
+    return False
+
+
+def outside_named(wt: Path, commit: str | None, pr: int, tested: str, base: str) -> str:
+    """What a stop on main's tree after `pr` merged as `commit` adds: the
+    commit main moved to outside the train before the merge, when `commit`'s
+    parent isn't `base`, the main the PR was tested on (recorded too); else
+    nothing."""
+    parent = run("git", "rev-parse", f"{commit}^", cwd=wt) if commit else base
+    if parent == base:
+        return ""
+    outside = outside_merge(parent)
+    record_outside(pr, tested, base, outside, "merged onto it")
+    return f": main moved outside the train to {parent[:9]} ({outside_description(outside)}) before the merge"
+
+
+def turn_off(pr: int, moved: str) -> bool:
+    """Turn the PR's auto-merge off after main moved outside the train, and
+    confirm it off by reading the PR again, before anything is pushed: a
+    turn-off that fails or isn't confirmed stops the train (`moved` says
+    why it turned it off), never merges. Whether GitHub merged the PR first,
+    so the tree check, not a new turn, comes next."""
+    try:
+        run("gh", "pr", "merge", str(pr), "--disable-auto")
+        failure = None
+    except Stop as failed:
+        failure = failed
+    try:
+        view = read_retrying(f"#{pr}'s merge", lambda: merge_view(pr))
+    except Stop:  # its message is dropped: the stop below says the turn-off isn't confirmed
+        view = {}
+    state = view.get("state")
+    if state == "MERGED":
+        return True
+    if failure is None and state == "OPEN" and not view.get("autoMergeRequest"):
+        return False
+    why = (
+        f"turning its auto-merge off failed ({failure})"
+        if failure is not None
+        else "its auto-merge isn't confirmed off after the turn-off"
+    )
+    raise Stop(f"{moved}, and {why}; nothing was pushed")
+
+
+OUTSIDE_COMMIT = """
+query($owner: String!, $name: String!, $oid: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        associatedPullRequests(first: 1) { nodes { number mergedBy { login } } }
+        committer { user { login } }
+      }
+    }
+  }
+}"""
+
+
+def outside_merge(commit: str) -> dict:
+    """A commit on main the train didn't merge: its PR and who merged it
+    (the PR's merger, else the commit's committer when no PR has it), each
+    None when unknown. One read; a failed one leaves both unknown and never
+    stops the train."""
+    answer = gh_json(
+        "api", "graphql", "-f", f"query={OUTSIDE_COMMIT}",
+        "-F", f"owner={REPO[0]}", "-F", f"name={REPO[1]}", "-f", f"oid={commit}",
+    )  # fmt: skip
+    root = answer if isinstance(answer, dict) else {}
+    found = ((root.get("data") or {}).get("repository") or {}).get("object") or {}
+    prs = nodes(found.get("associatedPullRequests"))
+    if prs:
+        number, user = prs[0].get("number"), prs[0].get("mergedBy")
+    else:
+        number, user = None, (found.get("committer") or {}).get("user")
+    return {"commit": commit, "pr": number, "by": (user or {}).get("login")}
+
+
+def outside_description(outside: dict) -> str:
+    """An outside merge's PR and who made it, as far as known."""
+    pr, by = outside.get("pr"), outside.get("by")
+    if pr is None:
+        return f"no PR, pushed by {by}" if by else "its PR and author unknown"
+    return f"#{pr}, merged by {by or 'someone unknown'}"
+
+
+def record_outside(pr: int, tested: str, base: str, outside: dict, action: str) -> None:
+    """A receipt under state/receipts/ for a merge outside the train while
+    `pr` was armed on `tested` (rebased onto `base`), and what the train did."""
+    now = datetime.now().astimezone()
+    path = RECEIPTS / f"{now:%Y%m%d-%H%M%S}-{outside['commit'][:9]}-outside-{pr}.json"
+    RECEIPTS.mkdir(parents=True, exist_ok=True)
+    receipt = {
+        "format": 1,
+        "kind": "outside-merge",
+        "pr": pr,
+        "tested": tested,
+        "base": base,
+        "commit": outside["commit"],
+        "outside_pr": outside["pr"],
+        "merged_by": outside["by"],
+        "at": now.isoformat(timespec="seconds"),
+        "action": action,
+    }
+    path.write_text(json.dumps(receipt) + "\n")
+    say(f"receipt {path}")
 
 
 def merge_view(pr: int) -> dict | None:
@@ -2702,7 +2953,8 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
     its required checks passed there, its own PR run tested exactly the tree
     a squash makes: it merges directly, pinned, and main must then hold its
     head's tree. Otherwise the single-PR train lands it (rebase, quick-ci,
-    push, auto-merge)."""
+    push, auto-merge), as it does when main's tip, read again just before
+    the merge, moved since the check (#73)."""
     tip = ops.main_head()
     view = ops.reread(member.number)
     direct = merge_refusal(view, member.head) is None and ops.contains(member.head, tip) and ops.required_green(member)
@@ -2712,11 +2964,17 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
             f"dry run: #{member.number} would {'merge directly' if direct else 'land singly (rebase, quick-ci, auto-merge)'}"
         )
         return
+    if direct:
+        ops.status(member, "success", "admitted for merge")
+        now = ops.main_head()
+        if now != tip:
+            say(f"main moved to {now[:9]} since #{member.number} was checked; it lands singly")
+            receipt.plan(member.number, "land-singly", f"main moved to {now[:9]} before its direct merge")
+            direct = False  # pragma: no mutate (None reads the same: only `not direct` follows)
     if not direct:
         ops.land_single(member)
         receipt.append("merges", {"pr": member.number, "verdict": "landed by the single-PR train (its own tree check)"})
         return
-    ops.status(member, "success", "admitted for merge")
     try:
         commit = ops.merge(member)
     except MergeUnknown:
@@ -2938,13 +3196,7 @@ class GitHubBatch:
         self.live: dict[str, int | None] = {}  # train/ branch → its run id
 
     def main_head(self) -> str:
-        def read() -> str | None:
-            try:
-                return remote_head(ROOT, MAIN) or None
-            except Stop:
-                return None
-
-        return read_retrying("main's tip", read)
+        return read_retrying("main's tip", lambda: main_tip(ROOT))
 
     def await_main(self, base: str, pr: int) -> None:
         if self.dry_run:
