@@ -1912,7 +1912,7 @@ def pr_runs(branch: str, tested: str) -> list | None:
     return listed(answer)
 
 
-BRANCH_PR_FIELDS = "number,state,baseRefName,headRefOid,labels,isCrossRepository,headRepositoryOwner"
+BRANCH_PR_FIELDS = "number,state,baseRefName,headRefOid,mergeCommit,labels,isCrossRepository,headRepositoryOwner"
 
 
 def branch_prs(branch: str, state: str = "open") -> list[dict] | None:
@@ -1944,30 +1944,38 @@ def readable_branch_pr(pr: object) -> bool:
     )
 
 
-def pr_for(name: str, branch: str, wt: Path) -> dict | None:
-    """The one open PR for the worktree `name` (at `wt`)'s `branch`; None
-    when there is none because its PR merged outside the train
-    (`skip_merged_outside`). A failed read is read again (`read_retrying`),
-    never "no open PR"; more than one stops the train."""
+class Landing(enum.StrEnum):
+    """What `land` did with a worktree's PR, as a batch's receipt records it."""
+
+    LANDED = "landed by the single-PR train (its own tree check)"
+    OUTSIDE = "merged outside the train; skipped"
+    EARLIER = "merged after an earlier train armed it (its tree checked); skipped"
+
+
+def pr_for(name: str, branch: str, wt: Path) -> dict | Landing:
+    """The one open PR for the worktree `name` (at `wt`)'s `branch`; when
+    there is none, what `skip_merged_outside` made of its last PR. A failed
+    read is read again (`read_retrying`), never "no open PR"; more than one
+    stops the train."""
     prs = read_retrying(f"the open PR for {branch}", lambda: branch_prs(branch), then="; nothing was pushed or armed")
     if not prs:
-        skip_merged_outside(name, branch, wt)
-        return None
+        return skip_merged_outside(name, branch, wt)
     if len(prs) > 1:
         raise Stop(f"{name}: {len(prs)} open PRs for {branch}: {', '.join(f'#{p["number"]}' for p in prs)}")
     return prs[0]
 
 
-def skip_merged_outside(name: str, branch: str, wt: Path) -> None:
+def skip_merged_outside(name: str, branch: str, wt: Path) -> Landing:
     """The worktree `name` at `wt`, whose `branch` has no open PR, is
-    cleaned up and skipped when the branch's last PR merged outside the
-    train (#90): GitHub merged it into main, and the worktree's head is in
-    the PR's merged head, so main holds everything the worktree does. A
-    squash merge's tree is main's tree then plus the PR's diff, never the
-    head's own tree unless the PR was up to date, so the head is compared by
-    ancestry, not by tree. Anything else stops the train: a closed PR, no
-    PR, a merge into another branch, or commits the merged head lacks (a
-    merged head this checkout never fetched counts as one)."""
+    cleaned up and skipped when the branch's last PR merged into main and
+    the worktree's head is in the PR's merged head, so main holds everything
+    the worktree does (#90). A squash merge's tree is main's tree then plus
+    the PR's diff, never the head's own tree unless the PR was up to date,
+    so the head is compared by ancestry, not by tree. A merged head the
+    train itself admitted (an earlier train armed it, then died) gets the
+    tree check `land` makes after its own merges. Anything else stops the
+    train: a closed PR, no PR, a merge into another branch, commits the
+    merged head lacks, or a merged head this checkout can't fetch."""
     prs = read_retrying(
         f"the last PR for {branch}", lambda: branch_prs(branch, "all"), then="; nothing was pushed or armed"
     )
@@ -1977,17 +1985,43 @@ def skip_merged_outside(name: str, branch: str, wt: Path) -> None:
     number, state = last["number"], last.get("state")
     if state != "MERGED":
         raise Stop(f"{name}: no open PR for {branch}; #{number} is {str(state).lower()}")
-    head = run("git", "rev-parse", "HEAD", cwd=wt)
+    if last.get("baseRefName") != MAIN:
+        raise Stop(f"{name}: #{number} merged into {last.get('baseRefName')}, not {MAIN}")
     merged_head = last.get("headRefOid")
-    if not (last.get("baseRefName") == MAIN and isinstance(merged_head, str) and is_ancestor(head, merged_head, wt)):
+    if not isinstance(merged_head, str):
+        raise Stop(f"{name}: #{number} merged, but GitHub gave no head for it")
+    # GitHub serves a merged head by its id; a failed fetch leaves it unknown, which the check below says.
+    git_call(("git", "fetch", "origin", merged_head), wt)
+    head = run("git", "rev-parse", "HEAD", cwd=wt)
+    ancestry = git_call(("git", "merge-base", "--is-ancestor", head, merged_head), wt).returncode
+    if ancestry == 1:
         raise Stop(f"{name}: #{number} merged outside the train, but {name} holds commits it lacks")
+    if ancestry:
+        raise Stop(
+            f"{name}: couldn't tell whether {name} holds commits #{number} lacks: {merged_head[:9]} is unknown here"
+        )
+    admitted = read_retrying(
+        f"the admitted status of #{number}", lambda: train_admitted(merged_head), then="; nothing was pushed or armed"
+    )
+    if admitted:
+        merge = (last.get("mergeCommit") or {}).get("oid")
+        check_merged_tree(wt, number, merged_head, merge, None)
+        say(f"skipping {name}: #{number} merged after an earlier train armed it")
+        clean_up(wt, branch, number, merged_head)
+        return Landing.EARLIER
     say(f"#{number} merged outside the train; skipping {name}")
-    clean_up(wt, branch, number)
+    clean_up(wt, branch, number, merged_head)
+    return Landing.OUTSIDE
 
 
-def is_ancestor(commit: str, of: str, wt: Path) -> bool:
-    """Whether `commit` is `of` or in its history, as the checkout at `wt` knows them."""
-    return git_call(("git", "merge-base", "--is-ancestor", commit, of), wt).returncode == 0
+def train_admitted(sha: str) -> bool | None:
+    """Whether the newest `ADMITTED` status on `sha` is the train's
+    `success`: the train armed that head. None on a failed read."""
+    answer = gh_json("api", f"repos/{CONFIG.repo}/commits/{sha}/statuses?per_page=100")
+    if not isinstance(answer, list):
+        return None
+    ours = [status for status in answer if isinstance(status, dict) and status.get("context") == ADMITTED]
+    return bool(ours) and ours[0].get("state") == "success"
 
 
 @dataclass
@@ -2003,27 +2037,30 @@ class Held:
 _held = Held(None)
 
 
-def land_held(name: str, ask_coderabbit: bool, fixes_main: bool) -> None:
+def land_held(name: str, ask_coderabbit: bool, fixes_main: bool) -> Landing:
     """`land`, posting `ADMITTED` failure on the head a stop (or an
     interrupt) holds, with the reason."""
     try:
-        land(name, ask_coderabbit, fixes_main)
+        return land(name, ask_coderabbit, fixes_main)
     except BaseException as error:
         post_admitted(_held.head, "failure", held_why(error))
         raise
 
 
-def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, again: bool = False) -> None:
+def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, again: bool = False) -> Landing:
     """Land the worktree's PR (`again`: once more, after main moved outside
-    the train while it was armed; #63)."""
+    the train while it was armed; #63), or skip it when it merged before the
+    train reached it (`skip_merged_outside`); what it did."""
     wt = WORKTREES / name
     if not wt.is_dir():
         raise Stop(f"{name}: no worktree")
     target_env(wt)
     branch = run("git", "branch", "--show-current", cwd=wt)
+    if not branch:
+        raise Stop(f"{name}: no branch checked out (a detached HEAD)")
     view = pr_for(name, branch, wt)
-    if view is None:
-        return
+    if isinstance(view, Landing):
+        return view
     pr = view["number"]
     _held.pr, _held.head = pr, view.get("headRefOid")
     # Read before anything is pushed or armed (the merge wait reads them
@@ -2083,8 +2120,7 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
             raise Stop(f"#{pr}: main moved again, to {tip[:9]}, before the merge was armed")
         post_admitted(tested, "failure", f"held: main moved to {tip[:9]} before the merge was armed; landing it again")
         say(f"#{pr}: main moved to {tip[:9]} before the merge was armed; landing it again on the new main")
-        land(name, ask_coderabbit, fixes_main, again=True)
-        return
+        return land(name, ask_coderabbit, fixes_main, again=True)
     # Admitted: every check the train makes before a merge passed on `tested`.
     post_admitted(tested, "success", "admitted for merge")
     # Recorded before the call: GitHub may arm the merge and the call still
@@ -2164,8 +2200,7 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
     moved = None if asked else events.moved
     own = moved is not None and own_merge(wt, moved, base, tested)
     if moved is not None and not own and not outside_moved(pr, tested, base, moved, again, armed=not by_hand):
-        land(name, ask_coderabbit, fixes_main, again=True)
-        return
+        return land(name, ask_coderabbit, fixes_main, again=True)
     if not own:
         _armed.discard(pr)  # GitHub said merged: nothing left armed to turn off
     _held.head = None  # pragma: no mutate (merged, nothing to hold: None and "" both post nothing)
@@ -2175,18 +2210,26 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
     except Stop as unread:
         raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
     _armed.discard(pr)
+    check_merged_tree(wt, pr, tested, merged.get("oid"), base)
+    clean_up(wt, branch, pr, tested)
+    return Landing.LANDED
+
+
+def check_merged_tree(wt: Path, pr: int, tested: str, merge: str | None, base: str | None) -> None:
+    """Stop unless `pr`'s merge commit `merge` holds the `tested` tree,
+    naming a merge outside the train before it when `base`, the main the PR
+    was tested on, is known."""
+    if not merge:
+        raise Stop(f"#{pr} merged, but GitHub names no merge commit for it; check before the next")
     try:
         run("git", "fetch", "-q", "origin", cwd=wt)
     except Stop as unread:
         raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
-    same = (
-        subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
-    )
+    same = git_call(("git", "diff", "--quiet", tested, merge), wt).returncode == 0
     if not same:
-        named = outside_named(wt, merged.get("oid"), pr, tested, base)
+        named = outside_named(wt, merge, pr, tested, base) if base else ""
         raise Stop(f"#{pr} merged, but main's tree differs from the tested one{named}; check before the next")
     say(f"#{pr} merged; main holds the tested tree")
-    clean_up(wt, branch, pr)
 
 
 def merged_view(pr: int) -> dict | None:
@@ -2415,11 +2458,13 @@ def disarm(pr: int) -> None:
     say(f"#{pr}: auto-merge turned off")
 
 
-def clean_up(wt: Path, branch: str, pr: int) -> None:
+def clean_up(wt: Path, branch: str, pr: int, head: str) -> None:
     """Bundle the merged branch, check the bundle, then remove its worktree
     (target folder included) and the branch here and on GitHub (the standing
-    cleanup go-ahead). Anything off is said and left in place; it never
-    stops the train, since the PR has already landed."""
+    cleanup go-ahead). GitHub's branch goes only while its tip is still the
+    merged `head`, in one push with that lease: a commit pushed after the
+    merge keeps it. Anything off is said and left in place; it never stops
+    the train, since the PR has already landed."""
     if run("git", "status", "--short", "--untracked-files=no", cwd=wt, check=False):
         say(f"#{pr} cleanup skipped: {wt.name} has uncommitted changes")
         return
@@ -2449,7 +2494,7 @@ def clean_up(wt: Path, branch: str, pr: int) -> None:
     steps = [
         ("git", "worktree", "remove", str(wt)),
         ("git", "branch", "-D", branch),
-        ("git", "push", "-q", "origin", "--delete", branch),
+        ("git", "push", "-q", "origin", "--delete", f"--force-with-lease={branch}:{head}", branch),
     ]
     for step in steps:
         try:
@@ -2458,6 +2503,9 @@ def clean_up(wt: Path, branch: str, pr: int) -> None:
             say(f"#{pr} cleanup stopped: {unanswered}")
             return
         gone = "remote ref does not exist" in done.stderr  # GitHub already deleted it
+        if "stale info" in done.stderr:
+            say(f"#{pr} cleanup kept {branch} on GitHub: it moved past {head[:9]}")
+            return
         if done.returncode and not gone:
             say(f"#{pr} cleanup stopped at `{' '.join(step[:3])}`: {done.stderr.strip()[-200:]}")
             return
@@ -3310,8 +3358,7 @@ def land_one(member: Member, ops, receipt: Receipt) -> None:
             receipt.plan(member.number, "land-singly", f"main moved to {now[:9]} before its direct merge")
             direct = False  # pragma: no mutate (None reads the same: only `not direct` follows)
     if not direct:
-        ops.land_single(member)
-        receipt.append("merges", {"pr": member.number, "verdict": "landed by the single-PR train (its own tree check)"})
+        receipt.append("merges", {"pr": member.number, "verdict": str(ops.land_single(member))})
         return
     try:
         commit = ops.merge(member)
@@ -3796,11 +3843,11 @@ class GitHubBatch:
     def status(self, member: Member, state: str, description: str) -> None:
         post_admitted(member.head, state, description)
 
-    def land_single(self, member: Member) -> None:
+    def land_single(self, member: Member) -> Landing:
         name = worktree_for(member.branch)
         if name is None:
             raise Stop(f"#{member.number} must land singly, but no worktree under {WORKTREES} has {member.branch}")
-        land(name)
+        return land(name)
 
     def close(self, receipt: Receipt) -> None:
         """Drop the runs still live (an unexpected exit left them), putting
