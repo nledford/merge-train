@@ -155,15 +155,15 @@ merge_train.train.x_clean_up__mutmut_63 [1f6e48f42170] survived: clean_up's subp
 merge_train.train.x_clean_up__mutmut_64 [a228e63acf73] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_clean_up__mutmut_65 [7fd2cc2ab463] survived: clean_up's subprocess keyword arguments and its branch-delete condition aren't asserted; #35
 merge_train.train.x_land__mutmut_8 [33623a569487] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_295 [ea806ec73831] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_360 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_362 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_364 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_365 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_366 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_367 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_368 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
-merge_train.train.x_land__mutmut_369 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_297 [ea806ec73831] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_362 [0ba8978259d9] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_364 [e393a93afa7a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_366 [bba5ab4e2dee] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_367 [5be20951bdb0] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_368 [b51e505961eb] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_369 [0a9ab0fb258a] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_370 [4f27aa542450] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
+merge_train.train.x_land__mutmut_371 [269428455b7f] survived: land's dropped-run retry and review-findings stop aren't driven end to end yet; #38
 merge_train.train.x_land_one__mutmut_122 [a4115447a56c] survived: the after-merge receipt's fields aren't all asserted; #40
 merge_train.train.x_main__mutmut_1 [c729a2a087f1] no tests: the train's command line isn't tested in-process yet; #41
 merge_train.train.x_main__mutmut_2 [76a0d4259e92] no tests: the train's command line isn't tested in-process yet; #41
@@ -237,22 +237,22 @@ merge_train.train.x_run_batch__mutmut_188 [2cd0143f5ac6] no tests: no test drive
 merge_train.train.x_run_batch__mutmut_189 [d211db4411b0] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
 merge_train.train.x_run_batch__mutmut_190 [3412d9eb8209] no tests: no test drives the batch command's top-level loop (queue read, receipts, exit codes) yet; #48
 merge_train.train.xǁConflictǁ__init____mutmut_1 [08e6d3c97587] survived: the conflict's message text isn't asserted; #50
-merge_train.train.xǁGitHubBatchǁci__mutmut_70 [b7b2f9a76e4a] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_121 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_125 [446fe88ae707] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_126 [6dd63988bbde] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_127 [4d0a0bc94898] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_129 [0dad58e56099] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_130 [1e893b7124e9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_131 [58e55cd36bb5] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_132 [7eb304e17fe2] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_133 [1585355aceff] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_134 [6df4718c27c9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_135 [332ae448ed00] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_136 [cf3179089ebc] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_137 [75b4b937a7ad] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_138 [1dd1d652833c] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
-merge_train.train.xǁGitHubBatchǁci__mutmut_139 [e5b4b0b56b22] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_75 [b7b2f9a76e4a] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_126 [ac78b655f37b] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_130 [446fe88ae707] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_131 [6dd63988bbde] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_132 [4d0a0bc94898] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_134 [0dad58e56099] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_135 [1e893b7124e9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_136 [58e55cd36bb5] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_137 [7eb304e17fe2] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_138 [1585355aceff] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_139 [6df4718c27c9] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_140 [332ae448ed00] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_141 [cf3179089ebc] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_142 [75b4b937a7ad] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_143 [1dd1d652833c] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
+merge_train.train.xǁGitHubBatchǁci__mutmut_144 [e5b4b0b56b22] survived: the dispatched-run polling loop's messages and extra-job cancel aren't asserted yet; #51
 merge_train.train.xǁGitHubBatchǁland_single__mutmut_4 [bb0601b89a4c] no tests: no test lands a single member through the batch ops yet; #52
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_1 [53a27ac894fb] no tests: no test reads a member's lanes through the changed-paths command yet; #53
 merge_train.train.xǁGitHubBatchǁmember_lanes__mutmut_2 [0a15f7e1956f] no tests: no test reads a member's lanes through the changed-paths command yet; #53

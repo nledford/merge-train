@@ -11,6 +11,8 @@ import os
 import re
 import signal
 import subprocess
+import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -1513,6 +1515,73 @@ def test_a_local_git_call_whose_helper_holds_its_output_stops_after_the_drain(
         train.run("git", "rev-parse", "HEAD", cwd=world.root)
     assert str(stopped.value) == "`git rev-parse HEAD` ended, but its output stayed open past 1 s"
     assert time.monotonic() - started < 6
+    # The readers the helper still holds are daemon threads: they never keep the train's process alive.
+    held = [t for t in threading.enumerate() if t.name == "git output"]
+    assert held and all(t.daemon for t in held)
+
+
+def test_a_git_call_closes_the_copies_of_its_pipes(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each copy is closed after it was made: Popen's own closes may have freed the same numbers before.
+    events: list[tuple[str, int]] = []
+    dup, close = os.dup, os.close
+
+    def copy(fd: int) -> int:
+        events.append(("copy", dup(fd)))
+        return events[-1][1]
+
+    def shut(fd: int) -> None:
+        events.append(("close", fd))
+        close(fd)
+
+    monkeypatch.setattr(train.os, "dup", copy)
+    monkeypatch.setattr(train.os, "close", shut)
+    train.run("git", "rev-parse", "HEAD", cwd=world.root)
+    copies = [(i, fd) for i, (kind, fd) in enumerate(events) if kind == "copy"]
+    assert len(copies) == 2
+    assert all(("close", fd) in events[i + 1 :] for i, fd in copies), events
+
+
+def test_a_git_call_interrupted_while_it_runs_is_killed(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl-C while git runs: its process group is killed, so leaving the
+    call (which waits for the process) takes no longer than the kill."""
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", "exec sleep 12")
+    wait = subprocess.Popen.wait
+    interrupted: list[bool] = []
+
+    def interrupt(proc: subprocess.Popen, timeout: float | None = None) -> int:
+        if not interrupted:
+            interrupted.append(True)
+            raise KeyboardInterrupt
+        return wait(proc, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupt)
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        train.run("git", "rev-parse", "HEAD", cwd=world.root)
+    assert time.monotonic() - started < 6
+
+
+def test_a_helper_holding_a_git_calls_output_never_holds_the_trains_exit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The threads that read a call's output never keep the train's
+    process alive after it is done."""
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", f"{HELPER} echo abc; exit")
+    script = (
+        "from merge_train import train\n"
+        "train.DRAIN_S = 0.5\n"
+        "try:\n"
+        f"    train.run('git', 'rev-parse', 'HEAD', cwd={str(world.root)!r})\n"
+        "except train.Stop as stop:\n"
+        "    print(stop)\n"
+    )
+    package = Path(train.__file__).resolve().parent.parent
+    env = {**os.environ, "PYTHONPATH": str(package)}
+    started = time.monotonic()
+    command = (sys.executable, "-c", script)
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30, check=False)
+    assert "stayed open" in done.stdout, done.stdout + done.stderr
+    assert time.monotonic() - started < 8
 
 
 def test_a_branch_delete_that_hangs_ends_the_cleanup_and_says_so(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

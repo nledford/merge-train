@@ -202,6 +202,15 @@ class NoAnswer(Stop):
     GitHub within `GIT_TIMEOUT_S`; GitHub may still have acted on it."""
 
 
+class GitNoAnswer(NoAnswer):
+    """A git call to GitHub gave no answer within `GIT_TIMEOUT_S`; `stderr`
+    is what it wrote before it was stopped."""
+
+    def __init__(self, message: str, stderr: str) -> None:
+        super().__init__(message)
+        self.stderr = stderr
+
+
 class Busy(Exception):
     """This train may not start: another holds `TRAIN_LOCK`, or an open PR's
     merge is armed (`armed_refusal`). Not a `Stop`: it touched no PR, branch
@@ -226,9 +235,11 @@ def gh_limit(args: tuple[str, ...]) -> float | None:
     return GH_TIMEOUT_S if args and args[0] == "gh" else None
 
 
-# A push that gave no answer, read as neither failed nor bypassing a rule:
-# GitHub's head, read next, decides whether it landed.
+# A push that gave no answer and printed no bypass, read as neither failed
+# nor bypassing a rule: GitHub's head, read next, decides whether it landed.
 UNANSWERED_PUSH = subprocess.CompletedProcess(("git", "push"), 0, "", "")
+# GitHub's word, on a push's stderr, for a push that bypassed a rule.
+BYPASS = re.compile(r"bypass", re.IGNORECASE)
 # git's commands that reach GitHub, which `git_call` gives `GIT_TIMEOUT_S`.
 NETWORK = frozenset({"fetch", "ls-remote", "push"})
 READ_CHUNK = 64 * 1024
@@ -241,7 +252,8 @@ def git_call(args: tuple[str, ...], cwd: Path | None) -> subprocess.CompletedPro
     is unknown. A call that writes more than `OUTPUT_CAP` bytes on either
     stream is stopped there: Stop. A stop kills the call's whole process
     group, so a helper it started (git-remote-https, ssh) can't keep its
-    output open."""
+    output open. Once the call ends its output is read within `DRAIN_S`;
+    a helper that escaped the group and holds it open past that is a Stop."""
     named = " ".join(args[:3])
     with subprocess.Popen(
         args,
@@ -262,8 +274,8 @@ def git_call(args: tuple[str, ...], cwd: Path | None) -> subprocess.CompletedPro
         if args[1] in NETWORK:
             timer = threading.Timer(GIT_TIMEOUT_S, expire)
             timer.start()
+        output = Output(proc)
         try:
-            out, err = read_capped(proc, named)
             code = proc.wait()
         except BaseException:
             kill_group(proc)
@@ -271,13 +283,19 @@ def git_call(args: tuple[str, ...], cwd: Path | None) -> subprocess.CompletedPro
         finally:
             if timer is not None:
                 timer.cancel()
+    drained = output.drained(DRAIN_S)
+    if output.over.is_set():
+        raise Stop(f"`{named}` wrote more than {OUTPUT_CAP} bytes; stopped it")
+    err = output.text(1)
     if expired.is_set():
-        raise NoAnswer(f"`{named}` gave no answer in {GIT_TIMEOUT_S:g} s")
+        raise GitNoAnswer(f"`{named}` gave no answer in {GIT_TIMEOUT_S:g} s", err)
+    if not drained:
+        raise Stop(f"`{named}` ended, but its output stayed open past {DRAIN_S:g} s")
     return subprocess.CompletedProcess(
         args,  # pragma: no mutate (no caller reads it)
         code,
-        out.decode(errors="replace"),
-        err.decode(errors="replace"),
+        output.text(0),
+        err,
     )
 
 
@@ -291,31 +309,48 @@ def kill_group(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
 
 
-def read_capped(proc: subprocess.Popen, named: str) -> tuple[bytes, bytes]:
-    """`proc`'s stdout and stderr, each read to its end by a thread of its
-    own; Stop as soon as either passes `OUTPUT_CAP` bytes, its process
-    group killed so the other ends too."""
-    # git_call pipes both, so neither is None.
-    out, err = cast(IO[bytes], proc.stdout), cast(IO[bytes], proc.stderr)  # pragma: no mutate (cast does nothing)
-    over = threading.Event()
+class Output:
+    """A git call's stdout and stderr, each read by a daemon thread of its
+    own from a copy of its pipe that the thread closes: the call's own
+    pipes can close under it, and a helper that keeps one open past the
+    call holds only the thread, never the train. Past `OUTPUT_CAP` bytes on
+    either, `over` is set and the call's process group killed, so the other
+    ends too."""
 
-    def drain(fd: int, read: bytearray) -> None:
-        while chunk := os.read(fd, READ_CHUNK):
-            read += chunk
-            if len(read) > OUTPUT_CAP:
-                over.set()
-                kill_group(proc)
-                return
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.over = threading.Event()
+        self.taken = (bytearray(), bytearray())
+        # git_call pipes both, so neither is None.
+        out, err = cast(IO[bytes], proc.stdout), cast(IO[bytes], proc.stderr)  # pragma: no mutate (cast does nothing)
+        self.readers = [
+            threading.Thread(
+                target=self.drain, args=(proc, os.dup(pipe.fileno()), read), name="git output", daemon=True
+            )
+            for pipe, read in zip((out, err), self.taken)
+        ]
+        for reader in self.readers:
+            reader.start()
 
-    taken = (bytearray(), bytearray())
-    readers = [threading.Thread(target=drain, args=(pipe.fileno(), read)) for pipe, read in zip((out, err), taken)]
-    for reader in readers:
-        reader.start()
-    for reader in readers:
-        reader.join()
-    if over.is_set():
-        raise Stop(f"`{named}` wrote more than {OUTPUT_CAP} bytes; stopped it")
-    return bytes(taken[0]), bytes(taken[1])
+    def drain(self, proc: subprocess.Popen, fd: int, read: bytearray) -> None:
+        try:
+            while chunk := os.read(fd, READ_CHUNK):
+                read += chunk
+                if len(read) > OUTPUT_CAP:
+                    self.over.set()
+                    kill_group(proc)
+                    return
+        finally:
+            os.close(fd)
+
+    def drained(self, within: float) -> bool:
+        """Whether both streams were read to their ends, each given `within` seconds."""
+        for reader in self.readers:
+            reader.join(within)
+        return not any(reader.is_alive() for reader in self.readers)
+
+    def text(self, stream: int) -> str:
+        """Stdout (0) or stderr (1) as read so far, as text."""
+        return bytes(self.taken[stream]).decode(errors="replace")
 
 
 def gh_env() -> dict[str, str]:
@@ -1981,7 +2016,9 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
     if old != tested:
         try:
             push = git_call(("git", "push", "-q", f"--force-with-lease={branch}:{old}", "origin", "HEAD"), wt)
-        except NoAnswer as unanswered:
+        except GitNoAnswer as unanswered:
+            if BYPASS.search(unanswered.stderr):
+                raise Stop(f"#{pr}: the push bypassed a rule, then gave no answer; not marking ready") from None
             # It may have reached GitHub: GitHub's head, read next, decides.
             say(f"#{pr}: {unanswered}; reading GitHub's head")
             push = UNANSWERED_PUSH
@@ -3289,7 +3326,7 @@ def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.C
     """git in `cwd`, the checkout (ROOT) by default, through `git_call`; a
     failure stops unless `check` is False."""
     done = git_call(("git", *args), cwd or ROOT)
-    if check and done.returncode:
+    if check is not False and done.returncode:
         raise Stop(f"`git {' '.join(args[:2])}` failed: {(done.stderr or done.stdout).strip()[-300:]}")
     return done
 
@@ -3509,9 +3546,11 @@ class GitHubBatch:
                 "origin",
                 f"{built.commit}:refs/heads/{branch}",
                 cwd=BATCH_WT,  # pragma: no mutate (a worktree of ROOT, git's default: both hold the built commit)
-                check=False,  # pragma: no mutate (check=None is as falsy)
+                check=False,
             )
-        except NoAnswer as unanswered:
+        except GitNoAnswer as unanswered:
+            if BYPASS.search(unanswered.stderr):
+                raise Stop(f"the push of {branch} bypassed a rule, then gave no answer") from None
             say(f"{unanswered}; reading {branch}'s head")
             if remote_head(ROOT, branch) != built.commit:
                 raise Stop(f"GitHub's head of {branch} isn't the built commit") from None
@@ -3636,7 +3675,7 @@ class GitHubBatch:
                     "origin",
                     "--delete",
                     branch,
-                    check=False,  # pragma: no mutate (check=None is as falsy)
+                    check=False,
                 )
             except Stop as unanswered:
                 say(f"couldn't delete {branch}: {unanswered}")
