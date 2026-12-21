@@ -153,6 +153,10 @@ GIT_TIMEOUT_S: float = 5 * 60
 # The most a git call may write on stdout, and on stderr: past it the call is
 # stopped and the train with it, so a runaway output can't fill memory.
 OUTPUT_CAP = 16 * 2**20
+# Once a git call ends, or is stopped, its output is read to its end within
+# DRAIN_S: a helper that outlives it (in a session of its own) can't hold
+# the train by keeping the output open.
+DRAIN_S: float = 5
 TRAIN_LOG = SCRATCH / "state" / "train.log"
 TRAIN_LOCK = SCRATCH / "state" / "train.lock"
 CODERABBIT = CONFIG.coderabbit

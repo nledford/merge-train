@@ -21,6 +21,13 @@ Feature: A git call to GitHub that gives no answer is unknown
     Then the landing train said "#7: `git push -q` gave no answer in 0.5 s; reading GitHub's head"
     And PR #7 merged, with main holding the tested tree
 
+  Scenario: A push that bypassed a rule and then gave no answer stops the train with nothing marked ready
+    Given PR #7 is behind main
+    And git's push of PR #7's branch bypasses a rule, then hangs
+    When the train lands PR #7
+    Then the train stops with "#7: the push bypassed a rule, then gave no answer; not marking ready"
+    And PR #7 was never marked ready
+
   Scenario: A fetch after the merge that gives no answer says the PR merged unchecked
     Given PR #7 is behind main
     And git's fetches hang once PR #7 has merged

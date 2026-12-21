@@ -1081,6 +1081,14 @@ def _push_hangs_after(armed: Armed, monkeypatch: pytest.MonkeyPatch, number: int
     stub_git(armed.world.base / "git-stub", monkeypatch, "push*--force-with-lease*", '"$REAL" "$@"; exec sleep 12')
 
 
+@given(parsers.parse("git's push of PR #{number:d}'s branch bypasses a rule, then hangs"))
+def _push_bypasses_then_hangs(armed: Armed, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    bypass = "echo 'remote: Bypassed rule violations for refs/heads/feat/a' >&2"
+    stub_git(
+        armed.world.base / "git-stub", monkeypatch, "push*--force-with-lease*", f'"$REAL" "$@"; {bypass}; exec sleep 12'
+    )
+
+
 @given(parsers.parse("git's fetches hang once PR #{number:d} has merged"))
 def _fetch_hangs_after_merge(armed: Armed, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
     merged = f'"$REAL" --git-dir={shlex.quote(str(armed.world.origin))} log -1 --format=%s {train.MAIN}'
