@@ -256,6 +256,7 @@ def test_a_recipe_waiting_for_a_busy_check_says_so_in_verifys_output(
     running = [train.BusyProcess(9, "just lint", train.ROOT)]
     monkeypatch.setattr(train, "BUSY", "just lint")
     monkeypatch.setattr(train, "busy_processes", lambda: list(running))
+    monkeypatch.setattr(train, "lineage", set)
     monkeypatch.setattr(train.time, "sleep", lambda _: running.clear())
     monkeypatch.setattr(train, "say", lambda line: pytest.fail(f"said to the train's log: {line}"))
     monkeypatch.setattr(verify, "OUT", tmp_path)

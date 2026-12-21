@@ -174,6 +174,8 @@ BUSY_POLL_S = 30
 BUSY_SAY_S = 10 * 60
 BUSY_CAP_S = 2 * 3600
 BUSY_COMMAND_CHARS = 200
+# lsof's read of a process's folder; one that doesn't answer in time is unknown.
+BUSY_READ_S = 10
 
 
 class Stop(Exception):
@@ -1331,13 +1333,16 @@ def process_cwd(pid: int) -> Path | None:
             return None
     try:
         listed = subprocess.run(
-            ("lsof", "-a", "-d", "cwd", "-p", str(pid), "-Fn"),
+            # -b: never stat a mount that may hang (an NFS one); -w: no
+            # warnings about what -b skipped. The timeout bounds the rest.
+            ("lsof", "-b", "-w", "-a", "-d", "cwd", "-p", str(pid), "-Fn"),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
             check=False,
+            timeout=BUSY_READ_S,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     # -Fn prints one field per line, each led by its kind: `n` is the name.
     for line in listed.stdout.splitlines():
@@ -1346,20 +1351,48 @@ def process_cwd(pid: int) -> Path | None:
     return None
 
 
+def identity(folder: Path) -> tuple[int, int] | None:
+    """A folder's file identity (device, inode), None when it can't be read."""
+    try:
+        found = folder.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
 def in_repository(cwd: Path) -> bool:
-    """Whether a folder is in this train's repository: the configured
-    checkout or its worktrees folder, compared by real path (macOS's /tmp is
-    /private/tmp, and lsof names the real one)."""
-    real = cwd.resolve()
-    return any(real.is_relative_to(folder.resolve()) for folder in (ROOT, WORKTREES))
+    """Whether a folder is in this train's repository: it or a folder above
+    it is the configured checkout or its worktrees folder, by file identity,
+    not spelling: a symlink, macOS's /tmp (/private/tmp) and a root
+    configured in another case on a case-insensitive file system all match.
+    A folder that no longer exists (/proc's `<path> (deleted)`) is judged by
+    the folders above it."""
+    roots = {identity(ROOT), identity(WORKTREES)} - {None}
+    return any(identity(folder) in roots for folder in (cwd, *cwd.parents))
 
 
 def lineage() -> set[int]:
-    raise NotImplementedError
+    """This process and its ancestors up to init (`ps -o ppid=`): a wrapper
+    such as `bash -c 'just quick-ci && merge-train run …'` matches the busy
+    pattern for as long as the train runs, and must never hold it. Ends where
+    ps names no parent, or at a PID already met."""
+    found: set[int] = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in found:
+        found.add(pid)
+        shown = subprocess.run(
+            ("ps", "-o", "ppid=", "-p", str(pid)), capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
+        )
+        parent = shown.stdout.strip()
+        if not parent.isdigit():
+            return found
+        pid = int(parent)
+    return found
 
 
 def whole_minutes(seconds: float) -> str:
-    return f"{int(seconds) // 60} min"
+    minutes = int(seconds) // 60
+    return f"{minutes} min" if minutes else "less than a minute"
 
 
 def wait_idle(tell=None) -> None:
@@ -1368,7 +1401,8 @@ def wait_idle(tell=None) -> None:
     It says what it waits for when the wait starts, every BUSY_SAY_S while it
     lasts (past BUSY_CAP_S, that the check may have hung), and when it ends.
 
-    A match whose folder can't be read is said once and not waited for:
+    The train's own process and its ancestors (`lineage`) never hold it. A
+    match whose folder can't be read is said once per wait and not waited for:
     counting it would hold the train, maybe for hours, on a process it can't
     place (one that ended since pgrep listed it, or another user's); the cost
     is a gate that may run beside a heavy check it couldn't place, which
@@ -1379,9 +1413,12 @@ def wait_idle(tell=None) -> None:
     started: float | None = None
     said_at: float  # set with `started`, when the wait starts
     unread: set[int] = set()
+    own = lineage()
     while True:
         holding = []
         for found in busy_processes():
+            if found.pid in own:
+                continue
             if found.cwd is None:
                 if found.pid not in unread:
                     unread.add(found.pid)
