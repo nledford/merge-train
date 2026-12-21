@@ -1420,6 +1420,20 @@ def test_main_unreadable_while_armed_is_said_once(world: World, monkeypatch: pyt
     ]
 
 
+def test_a_failed_read_of_mains_tip_neither_ends_the_wait_early_nor_calls_main_moved(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(train, "say", said.append)
+    monkeypatch.setattr(train, "main_tip", lambda wt: None)
+    events = train.ArmedListener(7, world.root, "b" * 40)
+    for waits in range(1, 4):
+        events.wait_watching(200)
+        assert world.gh.clock.monotonic() == 200 * waits
+    assert events.moved is None
+    assert said.count("#7: can't read main's tip while it is armed; the train goes on reading it") == 1
+
+
 # --- mutation round (#63) ---------------------------------------------------------
 
 
