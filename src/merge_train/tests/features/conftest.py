@@ -1084,3 +1084,63 @@ def _moves_before_direct(outcome: Outcome, number: int) -> None:
 def _lands_outside(outcome: Outcome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
     monkeypatch.setattr(train, "say", lambda _: None)
     train.land_one(members(number)[0], landed(outcome), Receipt(tmp_path / "receipt.json", {}))
+
+
+# --- busy checks -----------------------------------------------------------------
+
+
+@dataclass
+class Processes:
+    """The processes the busy pattern matches, each until the fake clock's
+    seconds given, under one test's folder: the train's checkout, its
+    worktrees, and another repository."""
+
+    root: Path
+    elsewhere: Path
+    running: list[tuple[train.BusyProcess, float]] = field(default_factory=list)
+    # The clock when the train starts waiting: not zero, so a wait's length
+    # is told apart from the clock's reading.
+    start: float = 3000.0
+
+
+@pytest.fixture
+def processes(gh: FakeGitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Processes:
+    found = Processes(tmp_path / "repo", tmp_path / "other-repo")
+    gh.clock.elapsed = found.start
+    (found.root / ".worktrees" / "feat-a").mkdir(parents=True)
+    found.elsewhere.mkdir()
+    monkeypatch.setattr(train, "BUSY", "just (test|lint|mutants)")
+    monkeypatch.setattr(train, "ROOT", found.root)
+    monkeypatch.setattr(train, "WORKTREES", found.root / ".worktrees")
+    monkeypatch.setattr(
+        train,
+        "busy_processes",
+        lambda: [p for p, until in found.running if gh.clock.monotonic() < until],
+    )
+    return found
+
+
+@given(
+    parsers.re(
+        r'"(?P<command>[^"]+)" runs as pid (?P<pid>\d+) in (?P<where>.+) for (?P<amount>\d+) (?P<unit>minutes|seconds)'
+    )
+)
+def _busy_runs(processes: Processes, command: str, pid: str, where: str, amount: str, unit: str) -> None:
+    folder = {
+        "another repository": processes.elsewhere,
+        "a worktree of the repository": processes.root / ".worktrees" / "feat-a",
+        "the repository's checkout": processes.root,
+        "a folder the train can't read": None,
+    }[where]
+    seconds = int(amount) * (60 if unit == "minutes" else 1)
+    processes.running.append((train.BusyProcess(int(pid), command, folder), processes.start + seconds))
+
+
+@when("the train waits for busy checks")
+def _waits_idle(processes: Processes) -> None:
+    train.wait_idle()
+
+
+@then(parsers.re(r"the train waited (?P<amount>\d+) (?P<unit>minutes|seconds)"))
+def _waited(gh: FakeGitHub, processes: Processes, amount: str, unit: str) -> None:
+    assert gh.clock.monotonic() - processes.start == int(amount) * (60 if unit == "minutes" else 1), gh.said

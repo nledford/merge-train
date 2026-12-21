@@ -1283,9 +1283,28 @@ def remote_head(wt: Path, branch: str) -> str:
     return ref_id(listing, branch) or ""
 
 
-def wait_idle() -> None:
-    while BUSY and subprocess.run(("pgrep", "-f", BUSY), capture_output=True, check=False).returncode == 0:
-        time.sleep(30)
+@dataclass(frozen=True)
+class BusyProcess:
+    pid: int
+    command: str
+    cwd: Path | None
+
+
+def busy_processes() -> list[BusyProcess]:
+    raise NotImplementedError
+
+
+def process_cwd(pid: int) -> Path | None:
+    raise NotImplementedError
+
+
+def in_repository(cwd: Path) -> bool:
+    raise NotImplementedError
+
+
+def wait_idle(tell=None) -> None:
+    if BUSY:
+        raise NotImplementedError
 
 
 def tag(pr: int | str) -> str:
