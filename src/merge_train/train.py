@@ -146,6 +146,12 @@ REVIEW_POLL_S = 90
 RATE_LIMIT_RETRIES = 2
 HEAVY_LOCK = SCRATCH / "heavy.lock"
 GH_TIMEOUT_S: float = 120
+# A git call to GitHub (a fetch, a read of a branch's head, a push) can hang
+# on the network: past GIT_TIMEOUT_S it is stopped, its outcome unknown (#72).
+GIT_TIMEOUT_S: float = 5 * 60
+# The most a git call may write on stdout, and on stderr: past it the call is
+# stopped and the train with it, so a runaway output can't fill memory.
+OUTPUT_CAP = 16 * 2**20
 TRAIN_LOG = SCRATCH / "state" / "train.log"
 TRAIN_LOCK = SCRATCH / "state" / "train.lock"
 CODERABBIT = CONFIG.coderabbit

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +27,7 @@ from train_fakes import (
     members,
     no_runner,
     passed_checks,
+    stub_git,
 )
 
 from merge_train import train
@@ -1057,6 +1059,50 @@ def _neither(armed: Armed, number: int) -> None:
     gh = armed.world.gh
     assert gh.prs[number].state == "OPEN"
     assert gh.origin_tip(gh.prs[number].branch) == armed.first
+
+
+# --- git calls to GitHub that give no answer (#72) ---------------------------------
+
+
+@given(parsers.parse("PR #{number:d} is behind main"))
+def _behind_main(armed: Armed, number: int) -> None:
+    """The PR's branch on main's old tip, so the train rebases and pushes it."""
+    armed.first = git(armed.world.pr(number, "a", "a.txt", "A\n"), "rev-parse", "HEAD")
+    armed.world.gh.push_to("main", "m.txt", "M\n", "someone else's change")
+
+
+@given(parsers.parse("git's push of PR #{number:d}'s branch hangs before it reaches GitHub"))
+def _push_hangs_before(armed: Armed, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    stub_git(armed.world.base / "git-stub", monkeypatch, "push*--force-with-lease*", "exec sleep 12")
+
+
+@given(parsers.parse("git's push of PR #{number:d}'s branch hangs after it reaches GitHub"))
+def _push_hangs_after(armed: Armed, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    stub_git(armed.world.base / "git-stub", monkeypatch, "push*--force-with-lease*", '"$REAL" "$@"; exec sleep 12')
+
+
+@given(parsers.parse("git's fetches hang once PR #{number:d} has merged"))
+def _fetch_hangs_after_merge(armed: Armed, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    merged = f'"$REAL" --git-dir={shlex.quote(str(armed.world.origin))} log -1 --format=%s {train.MAIN}'
+    hang = f"if {merged} | grep -qF '(#{number})'; then exec sleep 12; fi"
+    stub_git(armed.world.base / "git-stub", monkeypatch, "fetch -q origin", hang)
+
+
+@then(parsers.parse('the landing train said "{text}"'))
+def _landing_said(armed: Armed, text: str) -> None:
+    assert text in armed.world.gh.said, armed.world.gh.said
+
+
+@then(parsers.parse("PR #{number:d} was never marked ready"))
+def _never_ready(armed: Armed, number: int) -> None:
+    assert ("gh", "pr", "ready", str(number)) not in armed.world.gh.calls
+
+
+@then(parsers.parse("PR #{number:d} merged, with main holding the tested tree"))
+def _merged_tested(armed: Armed, outcome: Outcome, number: int) -> None:
+    assert outcome.stop is None, outcome.stop
+    assert armed.world.gh.prs[number].state == "MERGED"
+    assert f"#{number} merged; main holds the tested tree" in armed.world.gh.said
 
 
 @then(parsers.parse("PR #{number:d} is open with its auto-merge off"))
