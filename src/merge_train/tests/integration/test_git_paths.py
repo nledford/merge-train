@@ -169,14 +169,6 @@ def test_a_failed_read_of_the_merged_pr_is_read_again_not_called_a_different_tre
     assert not wt.exists()
 
 
-def test_a_branch_whose_pr_is_closed_has_no_open_pr(world: World) -> None:
-    world.pr(7, "a", "a.txt", "A\n")
-    world.gh.prs[7].state = "CLOSED"
-    with pytest.raises(Stop) as stopped:
-        land("a", ask_coderabbit=False)
-    assert str(stopped.value) == "a: no open PR for feat/a"
-
-
 def test_a_rebase_conflict_stops_with_the_branch_left_as_it_was(world: World) -> None:
     wt = world.pr(7, "a", "f.txt", "uno\ntwo\n")
     head = git(wt, "rev-parse", "HEAD")

@@ -863,7 +863,7 @@ def _rules_require_none(gh: FakeGitHub) -> None:
 @when(parsers.parse('the train looks for the open PR of "{branch}"'))
 def _looks_for(gh: FakeGitHub, outcome: Outcome, branch: str) -> None:
     try:
-        outcome.found = train.pr_for(branch, branch)
+        outcome.found = train.pr_for(branch, branch, Path(branch))
     except Stop as stop:
         outcome.stop = stop
 

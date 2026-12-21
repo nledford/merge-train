@@ -1912,18 +1912,18 @@ def pr_runs(branch: str, tested: str) -> list | None:
     return listed(answer)
 
 
-BRANCH_PR_FIELDS = "number,headRefOid,labels,isCrossRepository,headRepositoryOwner"
+BRANCH_PR_FIELDS = "number,state,baseRefName,headRefOid,labels,isCrossRepository,headRepositoryOwner"
 
 
-def branch_prs(branch: str) -> list[dict] | None:
-    """The repository's own open PRs whose head is `branch`. `gh pr list
+def branch_prs(branch: str, state: str = "open") -> list[dict] | None:
+    """The repository's own PRs in `state` whose head is `branch`. `gh pr list
     --head` matches a fork's branch of the same name too, so a PR from a
     fork, or from a head another owner holds, is left out (logins match in
     any case, as GitHub's do). None on a failed read or an answer that can't
     tell them apart (a PR without a number, the fork flag or the head's
     owner), so that only GitHub's own empty list means there is none."""
     answer = gh_json(
-        "pr", "list", "--head", branch, "--state", "open", "--limit", "200", "--json", BRANCH_PR_FIELDS
+        "pr", "list", "--head", branch, "--state", state, "--limit", "200", "--json", BRANCH_PR_FIELDS
     )  # fmt: skip
     if not isinstance(answer, list) or not all(map(readable_branch_pr, answer)):
         return None
@@ -1944,16 +1944,50 @@ def readable_branch_pr(pr: object) -> bool:
     )
 
 
-def pr_for(name: str, branch: str) -> dict:
-    """The one open PR for the worktree `name`'s `branch`. A failed read is
-    read again (`read_retrying`), never "no open PR"; none, or more than
-    one, stops the train."""
+def pr_for(name: str, branch: str, wt: Path) -> dict | None:
+    """The one open PR for the worktree `name` (at `wt`)'s `branch`; None
+    when there is none because its PR merged outside the train
+    (`skip_merged_outside`). A failed read is read again (`read_retrying`),
+    never "no open PR"; more than one stops the train."""
     prs = read_retrying(f"the open PR for {branch}", lambda: branch_prs(branch), then="; nothing was pushed or armed")
     if not prs:
-        raise Stop(f"{name}: no open PR for {branch}")
+        skip_merged_outside(name, branch, wt)
+        return None
     if len(prs) > 1:
         raise Stop(f"{name}: {len(prs)} open PRs for {branch}: {', '.join(f'#{p["number"]}' for p in prs)}")
     return prs[0]
+
+
+def skip_merged_outside(name: str, branch: str, wt: Path) -> None:
+    """The worktree `name` at `wt`, whose `branch` has no open PR, is
+    cleaned up and skipped when the branch's last PR merged outside the
+    train (#90): GitHub merged it into main, and the worktree's head is in
+    the PR's merged head, so main holds everything the worktree does. A
+    squash merge's tree is main's tree then plus the PR's diff, never the
+    head's own tree unless the PR was up to date, so the head is compared by
+    ancestry, not by tree. Anything else stops the train: a closed PR, no
+    PR, a merge into another branch, or commits the merged head lacks (a
+    merged head this checkout never fetched counts as one)."""
+    prs = read_retrying(
+        f"the last PR for {branch}", lambda: branch_prs(branch, "all"), then="; nothing was pushed or armed"
+    )
+    if not prs:
+        raise Stop(f"{name}: no open PR for {branch}")
+    last = max(prs, key=lambda pr: pr["number"])
+    number, state = last["number"], last.get("state")
+    if state != "MERGED":
+        raise Stop(f"{name}: no open PR for {branch}; #{number} is {str(state).lower()}")
+    head = run("git", "rev-parse", "HEAD", cwd=wt)
+    merged_head = last.get("headRefOid")
+    if not (last.get("baseRefName") == MAIN and isinstance(merged_head, str) and is_ancestor(head, merged_head, wt)):
+        raise Stop(f"{name}: #{number} merged outside the train, but {name} holds commits it lacks")
+    say(f"#{number} merged outside the train; skipping {name}")
+    clean_up(wt, branch, number)
+
+
+def is_ancestor(commit: str, of: str, wt: Path) -> bool:
+    """Whether `commit` is `of` or in its history, as the checkout at `wt` knows them."""
+    return git_call(("git", "merge-base", "--is-ancestor", commit, of), wt).returncode == 0
 
 
 @dataclass
@@ -1987,7 +2021,9 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
         raise Stop(f"{name}: no worktree")
     target_env(wt)
     branch = run("git", "branch", "--show-current", cwd=wt)
-    view = pr_for(name, branch)
+    view = pr_for(name, branch, wt)
+    if view is None:
+        return
     pr = view["number"]
     _held.pr, _held.head = pr, view.get("headRefOid")
     # Read before anything is pushed or armed (the merge wait reads them
