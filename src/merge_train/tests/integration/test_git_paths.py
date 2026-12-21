@@ -1455,6 +1455,21 @@ def test_git_output_up_to_the_cap_is_read_whole(world: World, monkeypatch: pytes
     assert train.run("git", "rev-parse", "HEAD", cwd=world.root) == "a" * 1000
 
 
+def test_git_output_that_isnt_utf8_is_read_with_replacement_characters(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_git(world.base / "git-stub", monkeypatch, "rev-parse*", "printf 'a\\377b'; printf 'c\\377d' >&2; exit 1")
+    done = train.git("rev-parse", "HEAD", cwd=world.root, check=False)
+    assert (done.stdout, done.stderr) == ("a\ufffdb", "c\ufffdd")
+
+
+def test_killing_a_git_call_whose_process_group_has_ended_is_harmless() -> None:
+    """The time limit can fire just as the call ends: its group may be gone."""
+    proc = subprocess.Popen(("true",), start_new_session=True)
+    os.waitpid(proc.pid, 0)  # ended and reaped behind Popen's back: its group is gone
+    train.kill_group(proc)
+
+
 def test_a_branch_delete_that_hangs_ends_the_cleanup_and_says_so(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     wt = world.pr(7, "a", "a.txt", "A\n")
     stub_git(world.base / "git-stub", monkeypatch, "push -q origin --delete*", "exec sleep 12")
@@ -1487,6 +1502,18 @@ def test_a_batch_push_that_hangs_before_it_reaches_github_stops_the_batch(
         re.fullmatch(r"`git push -q` gave no answer in 0\.5 s; reading train/\S+'s head", s) for s in world.gh.said
     )
     assert [world.gh.prs[n].state for n in (1, 2)] == ["OPEN", "OPEN"]
+
+
+def test_a_refused_batch_push_stops_the_batch_with_the_end_of_gits_message(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pr(1, "a", "a.txt", "A\n", draft=False)
+    world.pr(2, "b", "b.txt", "B\n", draft=False)
+    refuse = "head -c 100 /dev/zero | tr '\\0' x >&2; head -c 300 /dev/zero | tr '\\0' y >&2; exit 1"
+    stub_git(world.base / "git-stub", monkeypatch, "push -q origin *:refs/heads/train/*", refuse)
+    with pytest.raises(Stop) as stopped:
+        batch(world, [1, 2])
+    assert re.fullmatch(r"push of train/\S+ failed or bypassed a rule: y{300}", str(stopped.value)), stopped.value
 
 
 def test_a_batch_push_that_reached_github_and_then_hung_lands_the_batch(

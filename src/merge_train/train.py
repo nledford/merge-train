@@ -112,12 +112,13 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, Self
+from typing import IO, Any, Protocol, Self, cast
 
 from merge_train import config
 
@@ -193,8 +194,8 @@ class MergeUnknown(Stop):
 
 
 class NoAnswer(Stop):
-    """A gh call gave no answer within `GH_TIMEOUT_S`; GitHub may still have
-    acted on it."""
+    """A gh call gave no answer within `GH_TIMEOUT_S`, or a git call to
+    GitHub within `GIT_TIMEOUT_S`; GitHub may still have acted on it."""
 
 
 class Busy(Exception):
@@ -216,9 +217,101 @@ def say(text: str) -> None:
 
 
 def gh_limit(args: tuple[str, ...]) -> float | None:
-    """`GH_TIMEOUT_S` for a gh call, no limit for anything else (a push, a
-    rebase, a fetch of a large branch)."""
+    """`GH_TIMEOUT_S` for a gh call, no limit for anything else `run` runs
+    but git, which `git_call` limits."""
     return GH_TIMEOUT_S if args and args[0] == "gh" else None
+
+
+# A push that gave no answer, read as neither failed nor bypassing a rule:
+# GitHub's head, read next, decides whether it landed.
+UNANSWERED_PUSH = subprocess.CompletedProcess(("git", "push"), 0, "", "")
+# git's commands that reach GitHub, which `git_call` gives `GIT_TIMEOUT_S`.
+NETWORK = frozenset({"fetch", "ls-remote", "push"})
+READ_CHUNK = 64 * 1024
+
+
+def git_call(args: tuple[str, ...], cwd: Path | None) -> subprocess.CompletedProcess:
+    """`args`, a git command line, run unattended in `cwd`, with its stdout
+    and stderr as text. A call to GitHub (`NETWORK`) that gives no answer
+    within `GIT_TIMEOUT_S` is stopped: NoAnswer, since what it did on GitHub
+    is unknown. A call that writes more than `OUTPUT_CAP` bytes on either
+    stream is stopped there: Stop. A stop kills the call's whole process
+    group, so a helper it started (git-remote-https, ssh) can't keep its
+    output open."""
+    named = " ".join(args[:3])
+    with subprocess.Popen(
+        args,
+        cwd=cwd,
+        # git reads nothing on stdin here, and a credential prompt reads the terminal, not stdin.
+        stdin=subprocess.DEVNULL,  # pragma: no mutate
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        expired = threading.Event()
+
+        def expire() -> None:
+            expired.set()
+            kill_group(proc)
+
+        timer = None
+        if args[1] in NETWORK:
+            timer = threading.Timer(GIT_TIMEOUT_S, expire)
+            timer.start()
+        try:
+            out, err = read_capped(proc, named)
+            code = proc.wait()
+        except BaseException:
+            kill_group(proc)
+            raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+    if expired.is_set():
+        raise NoAnswer(f"`{named}` gave no answer in {GIT_TIMEOUT_S:g} s")
+    return subprocess.CompletedProcess(
+        args,  # pragma: no mutate (no caller reads it)
+        code,
+        out.decode(errors="replace"),
+        err.decode(errors="replace"),
+    )
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """Kill `proc`'s process group (`git_call` starts each in its own),
+    unless `proc` has already been waited for."""
+    if proc.returncode is None:
+        # A group already gone: none left (ProcessLookupError), or, on
+        # macOS, only processes that ended and weren't waited for (EPERM).
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+
+
+def read_capped(proc: subprocess.Popen, named: str) -> tuple[bytes, bytes]:
+    """`proc`'s stdout and stderr, each read to its end by a thread of its
+    own; Stop as soon as either passes `OUTPUT_CAP` bytes, its process
+    group killed so the other ends too."""
+    # git_call pipes both, so neither is None.
+    out, err = cast(IO[bytes], proc.stdout), cast(IO[bytes], proc.stderr)  # pragma: no mutate (cast does nothing)
+    over = threading.Event()
+
+    def drain(fd: int, read: bytearray) -> None:
+        while chunk := os.read(fd, READ_CHUNK):
+            read += chunk
+            if len(read) > OUTPUT_CAP:
+                over.set()
+                kill_group(proc)
+                return
+
+    taken = (bytearray(), bytearray())
+    readers = [threading.Thread(target=drain, args=(pipe.fileno(), read)) for pipe, read in zip((out, err), taken)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join()
+    if over.is_set():
+        raise Stop(f"`{named}` wrote more than {OUTPUT_CAP} bytes; stopped it")
+    return bytes(taken[0]), bytes(taken[1])
 
 
 def gh_env() -> dict[str, str]:
@@ -229,19 +322,24 @@ def gh_env() -> dict[str, str]:
 
 
 def run(*args: str, cwd: Path | None = None, check: bool = True) -> str:
-    try:
-        done = subprocess.run(
-            args,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            env=gh_env(),  # harmless to anything but gh, which needs it
-            check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
-            timeout=gh_limit(args),
-        )
-    except subprocess.TimeoutExpired:
-        raise NoAnswer(f"`{' '.join(args[:3])}` gave no answer in {GH_TIMEOUT_S:g} s") from None
+    """A command's stdout; Stop when it fails, unless `check` is False. git
+    runs through `git_call`, with its limits."""
+    if args[0] == "git":
+        done = git_call(args, cwd)
+    else:
+        try:
+            done = subprocess.run(
+                args,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                env=gh_env(),  # harmless to anything but gh, which needs it
+                check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
+                timeout=gh_limit(args),
+            )
+        except subprocess.TimeoutExpired:
+            raise NoAnswer(f"`{' '.join(args[:3])}` gave no answer in {GH_TIMEOUT_S:g} s") from None
     if check and done.returncode != 0:
         raise Stop(f"`{' '.join(args[:3])}` failed: {(done.stderr or done.stdout).strip()[-300:]}")
     return done.stdout.strip()
@@ -1877,13 +1975,12 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
 
     tested = run("git", "rev-parse", "HEAD", cwd=wt)
     if old != tested:
-        push = subprocess.run(
-            ("git", "push", "-q", f"--force-with-lease={branch}:{old}", "origin", "HEAD"),
-            cwd=wt,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            push = git_call(("git", "push", "-q", f"--force-with-lease={branch}:{old}", "origin", "HEAD"), wt)
+        except NoAnswer as unanswered:
+            # It may have reached GitHub: GitHub's head, read next, decides.
+            say(f"#{pr}: {unanswered}; reading GitHub's head")
+            push = UNANSWERED_PUSH
         if push.returncode or re.search(r"bypass", push.stderr, re.IGNORECASE):
             raise Stop(f"#{pr}: push failed or bypassed a rule; not marking ready: {push.stderr.strip()[-300:]}")
     if remote_head(wt, branch) != tested:
@@ -2001,7 +2098,10 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
     except Stop as unread:
         raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
     _armed.discard(pr)
-    run("git", "fetch", "-q", "origin", cwd=wt)
+    try:
+        run("git", "fetch", "-q", "origin", cwd=wt)
+    except Stop as unread:
+        raise Stop(f"#{pr} {UNCHECKED}: {unread}") from None
     same = (
         subprocess.run(("git", "diff", "--quiet", tested, merged.get("oid", "")), cwd=wt, check=False).returncode == 0
     )
@@ -2022,17 +2122,8 @@ def main_tip(wt: Path) -> str | None:
     """main's tip on GitHub, read with git (no API call, no rate limit);
     None when it can't be read: unknown, read again at the next look."""
     try:
-        done = subprocess.run(
-            ("git", "ls-remote", "origin", f"refs/heads/{MAIN}"),
-            cwd=wt,
-            capture_output=True,
-            text=True,
-            # ls-remote reads nothing on stdin, and a credential prompt reads the terminal, not stdin.
-            stdin=subprocess.DEVNULL,  # pragma: no mutate
-            check=False,  # pragma: no mutate (subprocess.run's default: dropping it changes nothing)
-            timeout=GH_TIMEOUT_S,
-        )
-    except (subprocess.TimeoutExpired, OSError):
+        done = git_call(("git", "ls-remote", "origin", f"refs/heads/{MAIN}"), wt)
+    except (Stop, OSError):
         return None
     return ref_id(done.stdout, MAIN) if done.returncode == 0 else None
 
@@ -2284,7 +2375,11 @@ def clean_up(wt: Path, branch: str, pr: int) -> None:
         ("git", "push", "-q", "origin", "--delete", branch),
     ]
     for step in steps:
-        done = subprocess.run(step, cwd=ROOT, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+        try:
+            done = git_call(step, ROOT)
+        except Stop as unanswered:
+            say(f"#{pr} cleanup stopped: {unanswered}")
+            return
         gone = "remote ref does not exist" in done.stderr  # GitHub already deleted it
         if done.returncode and not gone:
             say(f"#{pr} cleanup stopped at `{' '.join(step[:3])}`: {done.stderr.strip()[-200:]}")
@@ -3187,10 +3282,9 @@ def dispatched_runs(branch: str) -> list | None:
 
 
 def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    """git in `cwd`, the checkout (ROOT) by default; a failure stops unless `check` is False."""
-    done = subprocess.run(
-        ("git", *args), cwd=cwd or ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False
-    )
+    """git in `cwd`, the checkout (ROOT) by default, through `git_call`; a
+    failure stops unless `check` is False."""
+    done = git_call(("git", *args), cwd or ROOT)
     if check and done.returncode:
         raise Stop(f"`git {' '.join(args[:2])}` failed: {(done.stderr or done.stdout).strip()[-300:]}")
     return done
@@ -3401,10 +3495,25 @@ class GitHubBatch:
     def ci(self, built: Built, members: list[Member]) -> CIResult:
         gated, _ = dispatch_required(REQUIRED_FALLBACK)
         branch = self.new_branch()
-        push = git("push", "-q", "origin", f"{built.commit}:refs/heads/{branch}", cwd=BATCH_WT, check=False)
+        # Live before the push: a push that gave no answer may have made the
+        # branch, which `close` deletes. Its run id isn't known yet.
+        self.live[branch] = None  # pragma: no mutate (None and "" are both no run id to drop and close)
+        try:
+            push = git(
+                "push",
+                "-q",
+                "origin",
+                f"{built.commit}:refs/heads/{branch}",
+                cwd=BATCH_WT,  # pragma: no mutate (a worktree of ROOT, git's default: both hold the built commit)
+                check=False,  # pragma: no mutate (check=None is as falsy)
+            )
+        except NoAnswer as unanswered:
+            say(f"{unanswered}; reading {branch}'s head")
+            if remote_head(ROOT, branch) != built.commit:
+                raise Stop(f"GitHub's head of {branch} isn't the built commit") from None
+            push = UNANSWERED_PUSH
         if push.returncode or re.search(r"bypass", push.stderr, re.IGNORECASE):
             raise Stop(f"push of {branch} failed or bypassed a rule: {push.stderr.strip()[-300:]}")
-        self.live[branch] = None
         run("gh", "workflow", "run", CONFIG.workflow_file, "--ref", branch)
         found = self.find_run(branch, built.commit)
         if found is None:
@@ -3516,7 +3625,18 @@ class GitHubBatch:
                 time.sleep(10)
             cost = run_cost(run_id, ended)
         if branch:
-            done = git("push", "-q", "origin", "--delete", branch, check=False)
+            try:
+                done = git(
+                    "push",
+                    "-q",
+                    "origin",
+                    "--delete",
+                    branch,
+                    check=False,  # pragma: no mutate (check=None is as falsy)
+                )
+            except Stop as unanswered:
+                say(f"couldn't delete {branch}: {unanswered}")
+                return cost
             if done.returncode and "remote ref does not exist" not in done.stderr:
                 say(f"couldn't delete {branch}: {done.stderr.strip()[-200:]}")
         return cost

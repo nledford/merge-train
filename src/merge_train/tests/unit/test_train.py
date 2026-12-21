@@ -1002,8 +1002,9 @@ def hung_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_gh_call_that_never_answers_stops_the_train(hung_gh: None) -> None:
-    with pytest.raises(Stop, match="no answer"):
+    with pytest.raises(train.NoAnswer) as unanswered:
         train.run("gh", "pr", "ready", "1")
+    assert str(unanswered.value) == "`gh pr ready` gave no answer in 0.3 s"
 
 
 def test_a_gh_json_call_that_never_answers_counts_as_a_network_error(hung_gh: None) -> None:
