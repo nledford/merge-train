@@ -933,6 +933,11 @@ class Repo:
     def git(self, *args: str, cwd: Path | None = None) -> None:
         subprocess.run(("git", *args), cwd=cwd or self.root, check=True, capture_output=True)
 
+    def tip(self, branch: str) -> str:
+        return subprocess.run(
+            ("git", "rev-parse", branch), cwd=self.root, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
     def branches(self, where: Path) -> list[str]:
         return subprocess.run(
             ("git", "for-each-ref", "--format=%(refname:short)", "refs/heads"),
@@ -953,7 +958,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
 
 
 def test_cleanup_bundles_then_removes_the_worktree_and_both_branches(repo: Repo) -> None:
-    clean_up(repo.wt, "feat/x", 1)
+    clean_up(repo.wt, "feat/x", 1, repo.tip("feat/x"))
     assert (train.BUNDLES / "feat_x.bundle").is_file()
     assert not repo.wt.exists()
     assert "feat/x" not in repo.branches(repo.root)
@@ -963,7 +968,7 @@ def test_cleanup_bundles_then_removes_the_worktree_and_both_branches(repo: Repo)
 def test_cleanup_leaves_a_worktree_with_changes_alone(repo: Repo) -> None:
     (repo.wt / "f").write_text("x")
     repo.git("add", "f", cwd=repo.wt)
-    clean_up(repo.wt, "feat/x", 1)
+    clean_up(repo.wt, "feat/x", 1, repo.tip("feat/x"))
     assert repo.wt.exists()
     assert "feat/x" in repo.branches(repo.root)
     assert not (train.BUNDLES / "feat_x.bundle").exists()
@@ -2082,6 +2087,16 @@ def test_a_single_pr_behind_main_takes_the_single_pr_train(receipt: Receipt) -> 
     ops = FakeOps([])
     land_one(_members(4)[0], ops, receipt)
     assert ops.merged == [] and ops.single == [4]
+
+
+def test_a_member_merged_by_hand_is_recorded_as_skipped_not_landed(receipt: Receipt) -> None:
+    """#90: the single-PR train finds the member merged outside the train
+    and skips it; the receipt says so, never that the train landed it."""
+    ops = FakeOps([])
+    ops.landed_as[4] = train.Landing.OUTSIDE
+    land_one(_members(4)[0], ops, receipt)
+    assert ops.single == [4]
+    assert receipt.data["merges"] == [{"pr": 4, "verdict": "merged outside the train; skipped"}]
 
 
 def test_a_direct_merge_isnt_made_once_main_moves_after_its_check(

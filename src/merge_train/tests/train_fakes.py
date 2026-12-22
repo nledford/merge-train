@@ -239,9 +239,10 @@ class FakeGitHub:
         self.unreadable: set[int] = set()  # PRs whose `gh pr view <number>` fails
         # Reads GitHub fails, by kind, each with the failures left: "branch"
         # (a branch's open PRs), "rules" (main's rules), "state" (PR_STATE),
-        # "view" (`gh pr view <number>`), "open" (every open PR), "runs" (`gh
-        # run list`), "jobs" (a run's jobs), "annotations" (a job's), "batch"
-        # (BATCH_PR), "status" (a commit status's post).
+        # "view" (`gh pr view <number>`), "last" (a branch's PRs in any
+        # state), "open" (every open PR), "runs" (`gh run list`), "jobs" (a
+        # run's jobs), "annotations" (a job's), "batch" (BATCH_PR), "status"
+        # (a commit status's post), "statuses" (a commit's statuses).
         self.failing: dict[str, int] = {}
         # Reads GitHub fails, by kind, until the clock's seconds given.
         self.failing_until: dict[str, float] = {}
@@ -332,6 +333,8 @@ class FakeGitHub:
             "autoMergeRequest": {"enabledAt": "2026-12-18T09:00:00Z", "mergeMethod": "SQUASH"}
             if pr.auto_merge
             else None,
+            "state": pr.state,
+            "mergeCommit": {"oid": pr.merge_commit} if pr.merge_commit else None,
             "isCrossRepository": pr.fork is not None,
             "headRepositoryOwner": {"id": "U_1", "login": pr.fork or train.REPO[0]},
         }
@@ -500,7 +503,7 @@ class FakeGitHub:
             0,
             {"--state", "--limit", "--json", "--head"},
             set(),
-            {"--state": "open", "--limit": "200", "--json": None},
+            {"--state": None, "--limit": "200", "--json": None},
         ),
         ("pr", "view"): (1, {"--json", "--jq"}, set(), {"--json": None}),
         ("pr", "ready"): (1, set(), set(), {}),
@@ -614,6 +617,15 @@ class FakeGitHub:
                 return self.rest_merge(int(path.split("/")[-2]), rest)
             case ("api", "-X", "POST", path, *rest) if "/statuses/" in path:
                 return self.post_status(path.rsplit("/", 1)[-1], rest)
+            case ("api", path) if re.fullmatch(rf"repos/{train.CONFIG.repo}/commits/\w+/statuses\?per_page=100", path):
+                if self.fails("statuses"):
+                    return BAD_GATEWAY
+                sha = path.split("/")[-2]
+                # Newest first, as GitHub lists them, with another context's newer status ahead.
+                return [{"context": "ci/other", "state": "success", "description": "not the train's"}] + [
+                    {"context": train.ADMITTED, "state": state, "description": description}
+                    for state, description in reversed(self.statuses.get(sha, []))
+                ]
             case ("api", path) if path.endswith("/rules/branches/" + train.MAIN):
                 return BAD_GATEWAY if self.fails("rules") else self.rules
             case ("api", path) if "/actions/runs/" in path and path.split("&")[0].endswith("/jobs?per_page=100"):
@@ -685,9 +697,16 @@ class FakeGitHub:
                 return {"number": pr.number, "state": pr.state, "autoMergeRequest": self.listed(pr)["autoMergeRequest"]}
             case ("pr", "list", *rest):
                 head = self.flag(rest, "--head")
-                if self.fails("branch" if head is not None else "open"):
+                state = self.flag(rest, "--state")
+                assert state in {"open", "all"}, f"gh pr list --state {state!r}: the train reads only open or all"
+                every = state == "all"
+                if self.fails("last" if every else "branch" if head is not None else "open"):
                     return BAD_GATEWAY
-                return [self.listed(pr) for pr in self.prs.values() if pr.state == "OPEN" and head in {None, pr.branch}]
+                return [
+                    self.listed(pr)
+                    for pr in self.prs.values()
+                    if (every or pr.state == "OPEN") and head in {None, pr.branch}
+                ]
             case ("pr", "ready", number, *_):
                 self.prs[int(number)].draft = False
                 return ""
@@ -817,6 +836,7 @@ class FakeOps:
         self.merged: list[int] = []
         self.landed_by: dict[str, tuple[str, str]] = {}
         self.single: list[int] = []
+        self.landed_as: dict[int, object] = {}  # PRs land_single finds merged already, and the Landing it reports
         self.planned: dict[int, str] = {}
         self.contains_tip = False
         self.tree_lanes_by_base: dict[str, dict[str, str]] = {}
@@ -903,6 +923,7 @@ class FakeOps:
 
     def land_single(self, member):
         self.single.append(member.number)
+        return self.landed_as.get(member.number) or train.Landing.LANDED
 
     def status(self, member, state, description):
         self.statuses.append((member.number, member.head, state, description))

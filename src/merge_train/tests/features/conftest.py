@@ -721,7 +721,7 @@ def read_calls(gh: FakeGitHub, read: str) -> list[tuple[str, ...]]:
     if READS[read] == "rules":
         rules = f"repos/{train.CONFIG.repo}/rules/branches/{train.MAIN}"
         return [call for call in gh.calls if call[1:3] == ("api", rules)]
-    return [call for call in gh.calls if call[1:3] == ("pr", "list") and "--head" in call]
+    return [call for call in gh.calls if call[1:3] == ("pr", "list") and "--head" in call and "open" in call]
 
 
 @given(parsers.parse('PR #{number:d} is open from the branch "{branch}"'))
@@ -863,7 +863,8 @@ def _rules_require_none(gh: FakeGitHub) -> None:
 @when(parsers.parse('the train looks for the open PR of "{branch}"'))
 def _looks_for(gh: FakeGitHub, outcome: Outcome, branch: str) -> None:
     try:
-        outcome.found = train.pr_for(branch, branch)
+        found = train.pr_for(branch, branch, Path(branch))
+        outcome.found = found if isinstance(found, dict) else None
     except Stop as stop:
         outcome.stop = stop
 
@@ -1206,3 +1207,207 @@ def _waits_idle(processes: Processes) -> None:
 @then(parsers.re(r"the train waited (?P<amount>\d+) (?P<unit>minutes|seconds)"))
 def _waited(gh: FakeGitHub, processes: Processes, amount: str, unit: str) -> None:
     assert gh.clock.monotonic() - processes.start == int(amount) * (60 if unit == "minutes" else 1), gh.said
+
+
+# --- a worktree whose PR merged outside the train (#90) --------------------------------
+
+
+@dataclass
+class Skips:
+    """The train run over several worktrees for the merged-outside scenarios."""
+
+    world: World
+    exit_code: int | None = None
+    pushed: str = ""
+
+
+@pytest.fixture
+def skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Skips:
+    return Skips(World(tmp_path, monkeypatch))
+
+
+@given(
+    parsers.re(
+        r'worktree "(?P<name>\w+)"\'s PR #(?P<number>\d+) merged (?:to main|into the branch "(?P<base>\S+)") by hand$'
+    )
+)
+def _merged_by_hand(skips: Skips, name: str, number: str, base: str | None) -> None:
+    world = skips.world
+    wt = world.pr(int(number), name, f"{name}.txt", f"{name.upper()}\n", draft=False)
+    pr = world.gh.prs[int(number)]
+    if base is not None:
+        git(world.root, "push", "-q", "origin", f"origin/main:refs/heads/{base}")
+        pr.base = base
+    world.gh.squash(pr, git(wt, "rev-parse", "HEAD"), pr.title)
+
+
+@given(parsers.parse('worktree "{name}" holds a commit made after the merge'))
+def _commit_after(skips: Skips, name: str) -> None:
+    wt = skips.world.root / ".worktrees" / name
+    (wt / "late.txt").write_text("late\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "after the merge")
+
+
+@given(parsers.parse('worktree "{name}"\'s PR #{number:d} closed without merging'))
+def _closed(skips: Skips, name: str, number: int) -> None:
+    skips.world.pr(number, name, f"{name}.txt", f"{name.upper()}\n")
+    skips.world.gh.prs[number].state = "CLOSED"
+
+
+@given(parsers.parse('worktree "{name}" has no PR'))
+def _no_pr(skips: Skips, name: str) -> None:
+    skips.world.pr(99, name, f"{name}.txt", f"{name.upper()}\n")
+    del skips.world.gh.prs[99]
+
+
+@given(parsers.parse('worktree "{name}"\'s PR #{number:d} is open'))
+def _open_in(skips: Skips, name: str, number: int) -> None:
+    skips.world.pr(number, name, f"{name}.txt", f"{name.upper()}\n")
+
+
+@given(parsers.re(r"GitHub fails (?P<times>the first|every) read of the branch's last PR$"))
+def _last_fails(skips: Skips, times: str) -> None:
+    skips.world.gh.failing["last"] = 1 if times == "the first" else 10**6
+
+
+@given(parsers.parse('the branch of worktree "{name}" had an earlier PR #{number:d}, closed without merging'))
+def _earlier_closed(skips: Skips, name: str, number: int) -> None:
+    """Listed first, so that only the PR's number tells which is the most recent."""
+    gh = skips.world.gh
+    later = dict(gh.prs)
+    gh.prs.clear()
+    gh.open_pr(number, f"feat/{name}", title=f"PR {number}").state = "CLOSED"
+    gh.prs.update(later)
+
+
+@given(parsers.parse('worktree "{name}" has an uncommitted change'))
+def _uncommitted(skips: Skips, name: str) -> None:
+    (skips.world.root / ".worktrees" / name / f"{name}.txt").write_text("changed here\n")
+
+
+@given(parsers.parse("someone pushes a commit to feat/{name} on GitHub after the merge"))
+def _pushed_after(skips: Skips, name: str) -> None:
+    skips.pushed = skips.world.gh.push_to(f"feat/{name}", "after.txt", "after\n", "pushed after the merge")
+
+
+@given(parsers.parse('worktree "{name}"\'s PR #{number:d} merged to main by hand after GitHub updated its branch'))
+def _merged_after_update(skips: Skips, name: str, number: int) -> None:
+    """GitHub's "Update branch" made the merged head: a commit the worktree never fetched."""
+    world = skips.world
+    world.pr(number, name, f"{name}.txt", f"{name.upper()}\n", draft=False)
+    world.gh.push_to("main", "m.txt", "M\n", "someone else's change")
+    pr = world.gh.prs[number]
+    updated = world.gh.push_to(pr.branch, "u.txt", "U\n", "update branch")
+    world.gh.squash(pr, updated, pr.title)
+
+
+@given(parsers.parse("GitHub names a merged head of PR #{number:d} that no one can fetch"))
+def _unfetchable_head(skips: Skips, number: int) -> None:
+    skips.world.gh.prs[number].head = "f" * 40
+
+
+@given(parsers.parse("GitHub gives no head for PR #{number:d}"))
+def _no_head(skips: Skips, number: int) -> None:
+    skips.world.gh.prs[number].head = None  # ty: ignore[invalid-assignment]
+
+
+@given(
+    parsers.re(
+        r'worktree "(?P<name>\w+)"\'s PR #(?P<number>\d+), admitted by an earlier train, merged with '
+        r"(?P<tree>its tested tree|a change nobody tested)$"
+    )
+)
+def _admitted_merged(skips: Skips, name: str, number: str, tree: str) -> None:
+    """An earlier train admitted and armed the PR, then died; GitHub merged it."""
+    world = skips.world
+    wt = world.pr(int(number), name, f"{name}.txt", f"{name.upper()}\n", draft=False)
+    head = git(wt, "rev-parse", "HEAD")
+    world.gh.statuses[head] = [("pending", "queued, 1st"), ("success", "admitted for merge")]
+    pr = world.gh.prs[int(number)]
+    if tree == "a change nobody tested":
+        world.gh.tamper.add(pr.number)
+    world.gh.squash(pr, head, pr.title)
+
+
+@given(parsers.re(r"GitHub fails (?P<times>the first|every) read of the merged head's statuses$"))
+def _statuses_fail(skips: Skips, times: str) -> None:
+    skips.world.gh.failing["statuses"] = 1 if times == "the first" else 10**6
+
+
+@given(parsers.parse('worktree "{name}" is on a detached HEAD'))
+def _detached(skips: Skips, name: str) -> None:
+    git(skips.world.root / ".worktrees" / name, "checkout", "-q", "--detach")
+
+
+@when(parsers.parse('a train runs "{argv}" to the end'))
+def _runs_to_end(skips: Skips, argv: str) -> None:
+    try:
+        skips.exit_code = train.main(argv.split())
+    finally:
+        train.disarm_left()
+
+
+@then(parsers.parse('the train said "{text}"'))
+def _train_said(skips: Skips, text: str) -> None:
+    assert text in skips.world.gh.said, skips.world.gh.said
+
+
+@then(parsers.parse('the train stopped with "{text}"'))
+def _train_stopped(skips: Skips, text: str) -> None:
+    assert skips.exit_code == 1
+    assert skips.world.gh.said[-1] == f"STOP: {text}", skips.world.gh.said
+
+
+@then(parsers.re(r'worktree "(?P<name>\w+)" and its branch are (?P<fate>gone|kept)$'))
+def _worktree_fate(skips: Skips, name: str, fate: str) -> None:
+    root = skips.world.root
+    there = (root / ".worktrees" / name).is_dir(), bool(git(root, "branch", "--list", f"feat/{name}"))
+    assert there == ((False, False) if fate == "gone" else (True, True))
+
+
+@then(parsers.parse("PR #{number:d} merged, and the train finished"))
+def _merged_finished(skips: Skips, number: int) -> None:
+    assert skips.exit_code == 0, skips.world.gh.said
+    assert skips.world.gh.prs[number].state == "MERGED"
+    assert f"#{number} merged; main holds the tested tree" in skips.world.gh.said
+    assert any(line.startswith(f"#{number} cleaned up: bundle ") for line in skips.world.gh.said), skips.world.gh.said
+
+
+@then(parsers.parse("PR #{number:d} is still open"))
+def _still_open(skips: Skips, number: int) -> None:
+    assert skips.world.gh.prs[number].state == "OPEN"
+
+
+@then(parsers.parse('the train never said "{text}"'))
+def _never_said(skips: Skips, text: str) -> None:
+    assert text not in skips.world.gh.said, skips.world.gh.said
+
+
+@then(parsers.parse("the train kept feat/{name} on GitHub, with the commit pushed after the merge"))
+def _kept_pushed(skips: Skips, name: str) -> None:
+    gh = skips.world.gh
+    assert gh.origin_tip(f"feat/{name}") == skips.pushed
+    merged = gh.prs[7].head
+    assert f"#7 cleanup kept feat/{name} on GitHub: it moved past {merged[:9]}" in gh.said, gh.said
+
+
+@then(parsers.parse("feat/{name} is gone from GitHub"))
+def _gone_from_github(skips: Skips, name: str) -> None:
+    assert not git(skips.world.origin, "branch", "--list", f"feat/{name}")
+
+
+@given(parsers.parse("GitHub names no merge commit for PR #{number:d}"))
+def _no_merge_commit(skips: Skips, number: int) -> None:
+    skips.world.gh.prs[number].merge_commit = None
+
+
+@then(parsers.parse("feat/{name} is still on GitHub"))
+def _still_on_github(skips: Skips, name: str) -> None:
+    assert git(skips.world.origin, "branch", "--list", f"feat/{name}")
+
+
+@then(parsers.parse('GitHub was never asked for the PRs of a branch but "{branch}"'))
+def _never_asked_branch(skips: Skips, branch: str) -> None:
+    heads = {call[call.index("--head") + 1] for call in skips.world.gh.calls if "--head" in call}
+    assert heads == {branch}, heads
