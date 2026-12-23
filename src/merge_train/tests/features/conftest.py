@@ -15,7 +15,11 @@ import pytest
 from pytest_bdd import given, parsers, then, when
 from train_fakes import (
     CHECK_MAC,
+    MAIN_GREEN,
+    MAIN_RED,
+    MAIN_WAITING,
     NOW,
+    PROOF_STEPS,
     FakeGitHub,
     FakeOps,
     H,
@@ -27,7 +31,10 @@ from train_fakes import (
     members,
     no_runner,
     passed_checks,
+    ran_jobs,
+    step,
     stub_git,
+    turns,
 )
 
 from merge_train import train
@@ -1411,3 +1418,139 @@ def _still_on_github(skips: Skips, name: str) -> None:
 def _never_asked_branch(skips: Skips, branch: str) -> None:
     heads = {call[call.index("--head") + 1] for call in skips.world.gh.calls if "--head" in call}
     assert heads == {branch}, heads
+
+
+# --- a check on main the merged PR's own CI proves (#93) --------------------------------
+
+
+@dataclass
+class Proven:
+    """The single-PR train over worktrees whose merged PRs may prove main's checks."""
+
+    world: World
+    exit_code: int | None = None
+    landed_at: dict[int, float] = field(default_factory=dict)  # PR → the clock when it merged
+
+    def commit(self, number: int) -> str:
+        return (self.world.gh.prs[number].merge_commit or "?")[:9]
+
+
+@pytest.fixture
+def proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Proven:
+    monkeypatch.setattr(train, "PROOF_STEPS", PROOF_STEPS)
+    return Proven(World(tmp_path, monkeypatch))
+
+
+@given(parsers.re(r"worktrees (?P<names>.+) hold PRs (?P<prs>.+)$"))
+def _hold(proven: Proven, names: str, prs: str) -> None:
+    for name, number in zip(re.findall(r'"(\w+)"', names), numbers(prs), strict=True):
+        proven.world.pr(number, name, f"{name}.txt", f"{name.upper()}\n")
+
+
+@given(parsers.parse("main's macOS check gets no runner on the commit PR #{number:d} merges as"))
+def _no_runner_on(proven: Proven, number: int) -> None:
+    proven.world.gh.main_after[number] = lambda now: MAIN_WAITING
+
+
+@given(parsers.parse("PR #{number:d}'s own macOS check passed with a step skipped"))
+def _step_skipped(proven: Proven, number: int) -> None:
+    ran = [step("just test"), step("Run the service contract", "skipped")]
+    proven.world.gh.prs[number].ci_jobs = ran_jobs(job(CHECK_MAC, steps=ran))
+
+
+@given(parsers.parse("PR #{number:d}'s own checks finished 25 hours before it merged"))
+def _old_run(proven: Proven, number: int) -> None:
+    proven.world.gh.prs[number].merged_at = "2026-12-18T11:01:00Z"
+
+
+@given(parsers.parse("PR #{number:d} was retargeted to main after its CI run"))
+def _retargeted_after(proven: Proven, number: int) -> None:
+    proven.world.gh.prs[number].retargeted = ["2026-12-16T14:30:00Z"]
+
+
+@given(
+    parsers.re(
+        r"main's macOS check (?P<how>passes|fails) on PR #(?P<number>\d+)'s commit after (?P<minutes>\d+) minutes$"
+    )
+)
+def _main_turns(proven: Proven, how: str, number: str, minutes: str) -> None:
+    then = MAIN_GREEN if how == "passes" else MAIN_RED
+    proven.world.gh.main_after[int(number)] = turns(int(minutes) * 60, then)
+
+
+@given(parsers.parse("main's run on PR #{number:d}'s commit is canceled after {minutes:d} minutes"))
+def _main_canceled(proven: Proven, number: int, minutes: int) -> None:
+    proven.world.gh.main_after[number] = turns(minutes * 60, ("completed", "cancelled", []))
+
+
+@given(parsers.parse("main's macOS check fails on PR #{number:d}'s commit once PR #{later:d} merges"))
+def _main_red_once(proven: Proven, number: int, later: int) -> None:
+    gh = proven.world.gh
+    gh.main_after[number] = lambda now: MAIN_RED if gh.prs[later].state == "MERGED" else MAIN_WAITING
+
+
+@given(parsers.parse("PR #{number:d}'s own checks take an hour"))
+def _slow_checks(proven: Proven, number: int) -> None:
+    pr = proven.world.gh.prs[number]
+    pr.checks = [{**c, "conclusion": None} for c in passed_checks(number)]
+
+    def pass_after_an_hour(gh: FakeGitHub, _: int) -> None:
+        if gh.clock.monotonic() >= 3600:
+            pr.checks = None
+
+    proven.world.gh.on_read = pass_after_an_hour
+
+
+@when(parsers.re(r'the train lands (?P<names>"a".*)$'))
+def _train_lands(proven: Proven, names: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = proven.world.gh
+    squash = gh.squash
+
+    def timed(pr, sha: str, title: str) -> str:
+        proven.landed_at[pr.number] = gh.clock.monotonic()
+        return squash(pr, sha, title)
+
+    monkeypatch.setattr(gh, "squash", timed)
+    proven.exit_code = train.main(re.findall(r'"(\w+)"', names))
+
+
+@then(parsers.re(r"PRs (?P<text>.+) landed with no wait$"))
+def _landed_at_once(proven: Proven, text: str) -> None:
+    assert {n: proven.landed_at.get(n) for n in numbers(text)} == dict.fromkeys(numbers(text), 0.0)
+
+
+@then(parsers.parse("PR #{number:d} landed after at least {minutes:d} minutes"))
+def _landed_after(proven: Proven, number: int, minutes: int) -> None:
+    assert proven.exit_code == 0, proven.world.gh.said
+    assert proven.landed_at[number] >= minutes * 60
+
+
+@then(parsers.parse("the train's log names the check, PR #{number:d}'s run and the commit"))
+def _log_names(proven: Proven, number: int) -> None:
+    assert (
+        f"#8 doesn't wait for {CHECK_MAC} on main's {proven.commit(number)}: "
+        f"run {900 + number} of #{number} passed it on the same files"
+    ) in proven.world.gh.said
+
+
+@then(parsers.parse("a receipt records the check and PR #{number:d}'s run"))
+def _receipt_records(proven: Proven, number: int) -> None:
+    [path] = train.RECEIPTS.glob("*-proven-*.json")
+    [row] = json.loads(path.read_text())["checks"]
+    assert (row["check"], row["pr"], row["run"]) == (CHECK_MAC, number, 900 + number)
+
+
+@then(parsers.parse("PR #{number:d} is held because main's CI didn't pass on PR #{red:d}'s commit"))
+def _held_by_red(proven: Proven, number: int, red: int) -> None:
+    gh = proven.world.gh
+    assert (proven.exit_code, gh.prs[number].state) == (1, "OPEN")
+    unpassed = f"main's CI didn't pass on {proven.commit(red)}"
+    assert any(line.startswith(f"STOP: {unpassed}") for line in gh.said), gh.said
+    state, why = gh.status(gh.head(gh.prs[number])) or ("", "")
+    assert state == "failure" and why.startswith(f"held: {unpassed}"), (state, why)
+
+
+@then(parsers.parse("PR #{number:d}'s auto-merge is off"))
+def _merge_off(proven: Proven, number: int) -> None:
+    assert not proven.world.gh.prs[number].auto_merge
+    assert f"#{number}: auto-merge turned off" in proven.world.gh.said

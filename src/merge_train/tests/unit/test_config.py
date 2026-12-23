@@ -41,6 +41,7 @@ def test_the_shipped_example_loads() -> None:
     assert loaded.repo == "your-account/your-project"
     assert loaded.feeders["Tests"] == Feeders(("Changed paths",), ("Tests (shard ",))
     assert loaded.quick_gate == ("just", "verify")
+    assert loaded.proof_steps == {"Lint": ("Run just lint",), "Tests": ("Run every shard passed",)}
 
 
 def test_a_minimal_file_takes_the_neutral_defaults(tmp_path: Path) -> None:
@@ -238,6 +239,10 @@ shards = ["Tests (shard "]
 [ci.feeders."Mutants"]
 shards = ["Mutants (shard "]
 
+[ci.proof_steps]
+"Tests" = ["Run just test", "Run just doc"]
+"Lint" = []
+
 [ci.lanes]
 "UI" = "ui"
 
@@ -274,6 +279,7 @@ def test_every_key_reaches_the_configuration(tmp_path: Path) -> None:
         pr_only_checks=frozenset({"Mutants"}),
         other_workflow_checks=frozenset({"Title", "Red"}),
         feeders={"Tests": Feeders(("Paths",), ("Tests (shard ",)), "Mutants": Feeders((), ("Mutants (shard ",))},
+        proof_steps={"Tests": ("Run just test", "Run just doc"), "Lint": ()},
         ignored_job_prefixes=("Nightly",),
         dispatch_only_job_prefixes=("Full",),
         job_lanes=(("UI", "ui"),),
@@ -309,6 +315,7 @@ def test_absent_keys_take_the_neutral_defaults(tmp_path: Path) -> None:
         pr_only_checks=frozenset(),
         other_workflow_checks=frozenset(),
         feeders={},
+        proof_steps={},
         ignored_job_prefixes=(),
         dispatch_only_job_prefixes=(),
         job_lanes=(),
@@ -354,6 +361,22 @@ def test_absent_keys_take_the_neutral_defaults(tmp_path: Path) -> None:
         (
             ("[gates]", "[ci]\nrequired = ['X']\n[ci.feeders.X]\nnext = ['a']\n[gates]"),
             "[ci.feeders.'X'] takes only `needs` and `shards`",
+        ),
+        (("[gates]", "[ci]\nproof_steps = 3\n[gates]"), "[ci.proof_steps] must be a table of required checks"),
+        (
+            ("[gates]", "[ci]\nrequired = ['X']\n[ci.proof_steps]\nX = 'a'\n[gates]"),
+            "[ci] proof_steps.'X' must be a list of non-empty strings",
+        ),
+        (
+            ("[gates]", "[ci]\nrequired = ['X']\n[ci.proof_steps]\nY = ['a']\n[gates]"),
+            "[ci] proof_steps names checks not in [ci] required: Y",
+        ),
+        (
+            (
+                "[gates]",
+                "[ci]\nrequired=['X','W']\nother_workflow_checks=['X','W']\nproof_steps={X=['a'],W=['a']}\n[gates]",
+            ),
+            "[ci] proof_steps names checks another workflow reports: W, X",
         ),
         (("[gates]", "[ci.lanes]\nUI = ''\n[gates]"), "[ci.lanes] must map job-name prefixes to lane names"),
         (('quick = ["just", "verify"]', 'quick = ["x"]\ndocs = "x"'), "[gates] docs must be a list of commands"),
