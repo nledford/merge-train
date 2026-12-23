@@ -14,7 +14,9 @@ holds the tested tree. With `--coderabbit` it first asks CodeRabbit to review
 the tested head and waits for its verdict (one free PR review an hour, so
 asked only when wanted; decision 190's local review comes before the PR).
 With `--fixes-main` the first PR skips the wait for green CI on main, since
-it is the fix for main's red; the PRs after it wait on main as usual.
+it is the fix for main's red; the PRs after it wait on main as usual. That
+wait ends when main's CI passes, or when the PR that merged as main's tip
+passed each check main hasn't finished, on the same files (`proven_past`).
 
 Every progress line starts "train: " (the agent's notify filter); a line
 starting "train: STOP" means it stopped and the rest of the list didn't run.
@@ -61,6 +63,17 @@ capacity ran out on 2026-12-16) is rerun up to `CAPACITY_RERUNS` times,
 after `CAPACITY_BACKOFF_MIN`'s waits, before the train stops. A failed
 optional job on main is said and appended to
 state/main-optional-failures.log, once per job name per day, to be filed.
+
+Proven checks (#93): main's CI runs again what the merged PR's own CI ran, so
+a required check main hasn't finished isn't waited for when that run passed
+it, with each step `[ci.proof_steps]` names, on exactly main's files. Rule 276
+(a red main stops the train before another PR builds on it) then holds for
+the failures main has shown. One more PR may land before a failure shows, no
+second one: only the base is gone past, and main's own CI must have passed
+the commit before it. The train reads main's CI on a commit it went past
+until it passes, before it arms or makes a merge and while one is armed, and
+stops when it ends any other way. Unproven is the default, and a batch's
+combined tree always waits.
 
 Batches (`--batch`, 2026-12-16; GitHub's merge-queue idea, which needs an
 organization's repository): up to three PRs, each green on its own head,
@@ -114,9 +127,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Protocol, Self, cast
 
@@ -140,6 +153,8 @@ MERGE_ANSWER_POLL_S = 15
 # (`read_retrying`); a batch's stop then says what it leaves true, NOTHING_RED.
 READ_DEADLINE_S = 15 * 60
 READ_RETRY_S = 30
+# A read's deadline already past: it is tried once.
+ONCE = -1.0
 NOTHING_RED = "; nothing was counted as red"
 REVIEW_DEADLINE_S = 45 * 60
 REVIEW_POLL_S = 90
@@ -747,6 +762,7 @@ def train_lock(argv: list[str]):
                 yield
             finally:
                 disarm_left()
+                say_unfinished()
     finally:
         signal.signal(signal.SIGTERM, before)
 
@@ -1036,6 +1052,21 @@ IGNORED_JOBS = CONFIG.ignored_job_prefixes
 OTHER_WORKFLOW_CHECKS = CONFIG.other_workflow_checks
 CI_FEEDERS: dict[str, tuple[str, ...]] = {check: f.needs + f.shards for check, f in CONFIG.feeders.items()}
 CI_SHARDS: dict[str, tuple[str, ...]] = {check: f.shards for check, f in CONFIG.feeders.items()}
+# The steps that must have run and passed in a pull request's own CI run for
+# it to prove a required check of the commit it merged as (`prove`); a check
+# with none named is always waited for on main.
+PROOF_STEPS = CONFIG.proof_steps
+# GitHub gives a run's jobs this many to a page, and the train reads one: a
+# list this long may leave jobs out, so it proves nothing.
+JOBS_PAGE = 100
+# How long before a CI run was made its pull request's base must have last
+# changed: a run GitHub makes late may still be of the base before the change.
+# The timeline's base names can't replace it: they tell the base when the run
+# was made, not when the push that caused it came.
+RETARGET_MARGIN = timedelta(minutes=10)
+# How long before the merge a check may have finished and still prove it: an
+# older one ran on another runner image, other downloads and another date.
+PROOF_AGE = timedelta(hours=24)
 # Part of the annotation GitHub puts on a job it canceled unstarted, for want
 # of a runner (scripts/rerun-never-started.ts's NOT_ACQUIRED).
 NOT_ACQUIRED = "not acquired by Runner"
@@ -1111,13 +1142,40 @@ class JobsVerdict:
     needs a rerun, so the verdict waits); `optional_failures` the failed jobs
     no required check needs, which never stop the train; `attempt` the run
     attempt the jobs belong to; `capacity` the (job, runner label) pairs when
-    every job GitHub never started was canceled for want of a runner."""
+    every job GitHub never started was canceled for want of a runner;
+    `unfinished` the required checks a pending verdict waits for, when a
+    proof may stand in for them (`unfinished_checks`)."""
 
     ci: MainCI
     dropped: tuple[str, ...] = ()
     optional_failures: tuple[str, ...] = ()
     attempt: int = 0
     capacity: tuple[tuple[str, str], ...] = ()
+    unfinished: tuple[str, ...] = ()
+
+
+def job_passed(job: dict) -> bool:
+    return job.get("status") == "completed" and str(job.get("conclusion")).lower() in PASSED_JOB
+
+
+def unfinished_checks(
+    jobs: list[dict], gating: list[dict], required: frozenset[str], dropped: tuple[str, ...], missing: list[str]
+) -> tuple[str, ...]:
+    """The required checks of a CI run that hasn't failed whose own job, or
+    one they need, is unfinished, was never started (`dropped`) or is still
+    to be listed (`missing`); `gating` are the `jobs` that decide a required
+    check. None when one of those ended any other way without passing (a job
+    past its time limit ends canceled) or when jobs may be missing from the
+    list: then only the run itself can tell."""
+    waiting = {str(j.get("name")): j.get("status") for j in gating if not job_passed(j)}
+    ended = any(status == "completed" and name not in dropped for name, status in waiting.items())
+    if ended or len(jobs) >= JOBS_PAGE:
+        return ()
+    return tuple(
+        check
+        for check in sorted(required - OTHER_WORKFLOW_CHECKS)
+        if check in missing or any(name == check or name.startswith(CI_FEEDERS.get(check, ())) for name in waiting)
+    )
 
 
 def judge_jobs(
@@ -1157,16 +1215,170 @@ def judge_jobs(
     failing = [j for j in gating if (j.get("conclusion") or "").lower() in FAILED_JOB]
     if any(not excused(j) for j in failing):
         return JobsVerdict(MainCI.RED, tuple(dropped), optional_failures, attempt)
-    dropped_all = tuple(dict.fromkeys([*dropped, *(j.get("name") or "?" for j in failing)]))
-    if dropped_all:
-        return JobsVerdict(MainCI.PENDING, dropped_all, optional_failures, attempt, capacity)
+    dropped_all = tuple(dict.fromkeys([*dropped, *(str(j.get("name")) for j in failing)]))
     listed = {j.get("name") for j in jobs}
-    missing = [name for name in required if name not in OTHER_WORKFLOW_CHECKS and name not in listed]
-    if not gating or (missing and not run_done):
-        return JobsVerdict(MainCI.PENDING, (), optional_failures, attempt)
-    if all(j.get("status") == "completed" and (j.get("conclusion") or "").lower() in PASSED_JOB for j in gating):
+    # Of a run that ended, no more jobs are to come.
+    missing = [] if run_done else [n for n in required if n not in OTHER_WORKFLOW_CHECKS and n not in listed]
+    unfinished = unfinished_checks(jobs, gating, required, dropped_all, missing)
+    if dropped_all:
+        return JobsVerdict(MainCI.PENDING, dropped_all, optional_failures, attempt, capacity, unfinished)
+    if gating and all(map(job_passed, gating)) and not missing:
         return JobsVerdict(MainCI.GREEN, (), optional_failures, attempt)
-    return JobsVerdict(MainCI.PENDING, (), optional_failures, attempt)
+    return JobsVerdict(MainCI.PENDING, (), optional_failures, attempt, unfinished=unfinished)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """What was read about a `commit` on main that may prove its checks:
+    every PR GitHub gives for it (`prs`), its `parents` and `tree`, the PR's
+    head's tree, whether that head `contains` the commit's parent, every PR
+    whose head was the same branch, the CI runs on that head and the newest
+    one's jobs. What wasn't read keeps its default, which proves nothing."""
+
+    commit: str
+    prs: Sequence[dict] = ()
+    parents: Sequence[str] = ()
+    tree: str = ""
+    head_tree: str = ""
+    contains: bool = False
+    branch_prs: Sequence[dict] = ()
+    runs: Sequence[dict] = ()
+    jobs: Sequence[dict] = ()
+
+
+@dataclass(frozen=True)
+class Proof:
+    """A required `check` of a main commit that needn't run there: `pr`,
+    which merged as the commit, passed it on the same files in CI run `run`.
+    `parent` is the commit before, which main's own CI must have passed."""
+
+    check: str
+    pr: int
+    run: int
+    parent: str
+
+
+def part(row: dict, key: str) -> dict:
+    """The object under `key` in a GitHub answer; an empty one for anything else."""
+    value = row.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def moment(value: object) -> datetime | None:
+    """A time GitHub gave, with its zone; None for anything else."""
+    try:
+        at = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return at if at is not None and at.tzinfo is not None else None
+
+
+def only_pr(prs: Sequence[dict]) -> dict:
+    """The one PR of a commit; an empty one when there isn't exactly one, numbered."""
+    return prs[0] if len(prs) == 1 and isinstance(prs[0].get("number"), int) else {}
+
+
+def newest_run(runs: Sequence[dict]) -> dict:
+    """The run GitHub made last; an empty one when there is none."""
+    return max((r for r in runs if isinstance(r.get("id"), int)), key=lambda r: r["id"], default={})
+
+
+def based_on_main(pr: dict, run: dict) -> bool:
+    """Whether `pr`, which merged into main, was based on main when its CI
+    run was made. The run doesn't say: GitHub gives its PRs with the base
+    they have now, and none once they closed. So every change of the PR's
+    base must come before the run, by RETARGET_MARGIN at least."""
+    made = moment(run.get("created_at"))
+    timeline = part(pr, "timelineItems")
+    changes = listed(timeline.get("nodes"))
+    if made is None or changes is None or part(timeline, "pageInfo").get("hasPreviousPage") is not False:
+        return False
+    return all((at := moment(change.get("createdAt"))) and made - at >= RETARGET_MARGIN for change in changes)
+
+
+def unproven(found: Evidence) -> str | None:
+    """Why the CI run of the PR that merged as a main commit says nothing
+    about that commit: it must be the one PR's merge commit, with one parent
+    its head contains and its head's own files, and the run the PR's own, on
+    that head, against main. None when all of it holds."""
+    pr, run = only_pr(found.prs), newest_run(found.runs)
+    number, head, name = pr.get("number"), pr.get("headRefOid"), f"#{pr.get('number')}"
+    facts = (
+        (pr, "it isn't the merge of one pull request"),
+        (
+            pr.get("state") == "MERGED" and part(pr, "mergeCommit").get("oid") == found.commit,
+            f"it isn't {name}'s merge commit",
+        ),
+        (pr.get("baseRefName") == MAIN, f"{name} didn't merge into {MAIN}"),
+        (pr.get("isCrossRepository") is False, f"{name} comes from a fork"),
+        (len(found.parents) == 1, "it hasn't one parent"),
+        (found.contains, f"{name}'s head lacks the main it merged onto"),
+        (found.tree and found.tree == found.head_tree, f"main's files differ from {name}'s head"),
+        # A run names its branch, not its PR, once the PR closed.
+        ([p.get("number") for p in found.branch_prs] == [number], f"another pull request had {name}'s branch"),
+        (run, f"{name} has no CI run on its head"),
+        (
+            run.get("event") == "pull_request"
+            and run.get("head_sha") == head
+            and run.get("head_branch") == pr.get("headRefName")
+            and str(part(run, "head_repository").get("full_name")).casefold() == CONFIG.repo.casefold(),
+            f"run {run.get('id')} isn't {name}'s CI run on its head",
+        ),
+        (
+            based_on_main(pr, run),
+            f"whether {name} was based on {MAIN} when run {run.get('id')} began can't be told",
+        ),
+    )
+    return next((why for holds, why in facts if not holds), None)
+
+
+def job_unproven(
+    jobs: Sequence[dict], run: int, check: str, steps: tuple[str, ...], merged: datetime | None
+) -> str | None:
+    """Why the jobs of CI run `run` (its newest attempt's, where a rerun of
+    the failed ones carries the others over) don't show that `check` passed
+    and really ran: its one job passed, each of `steps` ran and passed in it
+    (every step of that name), and every job it needs passed rather than
+    skipped, all of them within PROOF_AGE before the PR `merged`. None when
+    they do."""
+    if len(jobs) >= JOBS_PAGE:
+        return f"run {run} has more jobs than GitHub lists at once"
+    found = [j for j in jobs if j.get("name") == check]
+    if len(found) != 1 or not succeeded(found):
+        return f"{check} didn't pass in run {run}"
+    ran = listed(found[0].get("steps")) or []
+    for name in steps:
+        if not succeeded([s for s in ran if s.get("name") == name]):
+            return f"{check} didn't run the step {name!r} in run {run}"
+    for prefix in CI_FEEDERS.get(check, ()):
+        needed = [j for j in jobs if str(j.get("name")).startswith(prefix)]
+        if not succeeded(needed):
+            return f"a job {check} needs didn't pass in run {run}"
+        found += needed
+    ends = [moment(j.get("completed_at")) for j in found]
+    if not all(merged and end and end <= merged <= end + PROOF_AGE for end in ends):
+        return f"{check} didn't finish in run {run} within the 24 h before the merge"
+    return None
+
+
+def succeeded(ran: list[dict]) -> bool:
+    """Whether there is a job (or a step) here and each ended in success: a
+    skipped one ran nothing."""
+    return bool(ran) and all(r.get("status") == "completed" and r.get("conclusion") == "success" for r in ran)
+
+
+def prove(found: Evidence, check: str, steps: tuple[str, ...]) -> Proof | str:
+    """The proof that main's commit needn't run `check`, or why there is
+    none. Not proven unless every fact was read and holds."""
+    if not steps:
+        return f"[ci.proof_steps] names no step of {check}"
+    why = unproven(found)
+    if why:
+        return why
+    pr, run = only_pr(found.prs), newest_run(found.runs)["id"]
+    return job_unproven(found.jobs, run, check, steps, moment(pr.get("mergedAt"))) or Proof(
+        check, pr["number"], run, found.parents[0]
+    )
 
 
 class Rerun(enum.Enum):
@@ -1688,6 +1900,11 @@ class Reruns:
 
 _reruns: dict[int, Reruns] = {}  # run id → the train's reruns of it
 _said: set[tuple[str, str]] = set()  # (commit, line) already said
+# main's commits this train went past with their CI unfinished, on what their
+# PRs' own runs prove (`go_past`); read again (`look_behind`) until each
+# one's CI passes or stops the train.
+_past: list[str] = []
+_proofs: dict[tuple[str, str], Proof | str] = {}  # (commit, check) → its proof, or why there is none
 # PRs whose auto-merge this train turned on and hasn't seen merge: `train_lock`
 # turns each off on the train's way out (`disarm_left`), since an armed merge
 # outlives the train.
@@ -1700,17 +1917,17 @@ def say_once(sha: str, text: str) -> None:
         say(text)
 
 
-def listed(answer: object) -> list | None:
-    """A gh answer that is a list; None for any other (a failed read gives None)."""
-    return answer if isinstance(answer, list) else None
+def listed(answer: object) -> list[dict] | None:
+    """A gh answer that is a list of objects; None for any other (a failed read gives None)."""
+    return answer if isinstance(answer, list) and all(isinstance(row, dict) for row in answer) else None
 
 
-def run_jobs(run: dict, then: str) -> JobsVerdict | None:
+def run_jobs(run: dict, then: str, deadline_s: float = READ_DEADLINE_S) -> JobsVerdict | None:
     """The verdict on a CI run from its newest attempt's jobs, with the
     annotations of the gating jobs canceled unstarted read; None before
-    GitHub lists any job. A failed read is read again (`read_jobs`, `then`
-    ending its stop)."""
-    got = read_jobs(run, required_names(), then=then)
+    GitHub lists any job. A failed read is read again (`read_jobs`, for
+    `deadline_s`, `then` ending its stop)."""
+    got = read_jobs(run, required_names(), then=then, deadline_s=deadline_s)
     return None if got is None else got[1]
 
 
@@ -1831,48 +2048,269 @@ def note_optional(sha: str, verdict: JobsVerdict) -> None:
         record_optional_failures(OPTIONAL_FAILURES, time.strftime("%Y-%m-%d"), sha, verdict.optional_failures)
 
 
-def await_main_green(base: str, pr: int, then: str = "") -> None:
-    """Wait for CI on the main commit this PR was tested on; a red main stops
-    the train before another PR builds on it (rule 276). Only the required
-    checks count: a failed optional job is said and logged, and a required job
-    GitHub never started is rerun (`rerun_dropped`), a capacity wait pushing
-    the deadline back by its length. Says once that it waits, and stops if
-    the PR leaves OPEN meanwhile (merged by hand). A jobs read that keeps
-    failing stops it, `then` saying what that leaves true (a batch's
-    NOTHING_RED)."""
+@dataclass(frozen=True)
+class MainRun:
+    """CI on one main commit: its verdict `ci`, its newest push run (empty
+    before GitHub lists one) and the verdict on that run's jobs (None when
+    they weren't needed, listed or read)."""
+
+    ci: MainCI
+    run: dict = field(default_factory=dict)
+    jobs: JobsVerdict | None = None
+
+
+def read_main(commit: str, then: str, deadline_s: float = READ_DEADLINE_S) -> MainRun:
+    """CI on main's `commit` now. The jobs decide when they can be read: only
+    the required checks gate, so an optional job running or failed doesn't
+    hold the train; a failed one is said and logged. A jobs read that keeps
+    failing for `deadline_s` stops, `then` saying what that leaves true."""
+    runs = gh_json(
+        "run",
+        "list",
+        "--branch",
+        MAIN,
+        "--commit",
+        commit,
+        "--workflow",
+        CONFIG.workflow,
+        "--json",
+        "status,conclusion,databaseId,event",
+    )
+    pushed = push_runs(runs) if isinstance(runs, list) else []
+    verdict = judge_main(pushed)
+    newest = max(pushed, key=lambda r: r.get("databaseId") or 0, default={})
+    if verdict not in {MainCI.PENDING, MainCI.RED} or not newest:
+        return MainRun(verdict, newest)
+    jobs = run_jobs(newest, then, deadline_s)
+    if jobs is None:
+        return MainRun(verdict, newest)
+    note_optional(commit, jobs)
+    return MainRun(jobs.ci, newest, jobs)
+
+
+def glance_main(commit: str) -> MainRun:
+    """`read_main`, each read tried once: pending, with no jobs, when one fails."""
+    try:
+        return read_main(commit, "", ONCE)  # pragma: no mutate (the stop is caught below, its message never read)
+    except Stop:
+        return MainRun(MainCI.PENDING)
+
+
+MERGED_AS = """
+query($owner: String!, $name: String!, $oid: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        associatedPullRequests(first: 2) { nodes {
+          number state baseRefName headRefName headRefOid isCrossRepository mergedAt mergeCommit { oid }
+          timelineItems(last: 100, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) {
+            pageInfo { hasPreviousPage }
+            nodes {
+              ... on BaseRefChangedEvent { createdAt }
+              ... on AutomaticBaseChangeSucceededEvent { createdAt }
+            }
+          }
+        } }
+      }
+    }
+  }
+}"""
+
+
+def merged_prs(commit: str) -> list[dict] | None:
+    """The PRs GitHub gives for a commit on main, each with what merged it
+    and when its base changed; None on a failed read or another answer."""
+    answer = gh_json(
+        "api", "graphql", "-f", f"query={MERGED_AS}",
+        "-F", f"owner={REPO[0]}", "-F", f"name={REPO[1]}", "-f", f"oid={commit}",
+    )  # fmt: skip
+    root = answer if isinstance(answer, dict) else {}
+    found = part(part(part(root, "data"), "repository"), "object")
+    return listed(part(found, "associatedPullRequests").get("nodes"))
+
+
+def head_runs(head: str) -> list[dict] | None:
+    """The CI runs pull requests started on `head`; None on a failed read or another answer."""
+    answer = gh_json(
+        "api",
+        f"repos/{CONFIG.repo}/actions/workflows/{CONFIG.workflow_file}/runs"
+        f"?head_sha={head}&event=pull_request&per_page=100",
+    )
+    return listed(answer.get("workflow_runs")) if isinstance(answer, dict) else None
+
+
+def read_evidence(commit: str) -> Evidence | None:
+    """What GitHub and git say about main's `commit` and the PR that merged
+    as it, each read once; None when one failed, which is no proof. It has no
+    runs while GitHub doesn't give the PR as merged, or a run on its head."""
+    prs = merged_prs(commit)
+    if prs is None:
+        return None
+    pr = only_pr(prs)
+    head, branch = pr.get("headRefOid"), pr.get("headRefName")
+    merged = part(pr, "mergeCommit").get("oid") == commit
+    if not merged or not isinstance(head, str) or not isinstance(branch, str):
+        return Evidence(commit, prs)
+    same_branch, runs = branch_prs(branch, "all"), head_runs(head)
+    if same_branch is None or runs is None:
+        return None
+    run_id = newest_run(runs).get("id")
+    jobs = job_list(run_id) if run_id is not None else []
+    if jobs is None:
+        return None
+    try:
+        have(commit)
+        have(head)
+        parents = git("rev-list", "--parents", "-n", "1", commit).stdout.split()[1:]
+        contains = bool(parents) and git("merge-base", "--is-ancestor", parents[0], head, check=False).returncode == 0
+        tree, head_tree = (git("rev-parse", f"{sha}^{{tree}}").stdout.strip() for sha in (commit, head))
+    except Stop:
+        return None
+    return Evidence(commit, prs, parents, tree, head_tree, contains, same_branch, runs, jobs)
+
+
+def proofs_of(commit: str, checks: tuple[str, ...]) -> tuple[Proof, ...]:
+    """The proof of each of `checks` on main's `commit`; none unless every
+    one is proven, saying once why one isn't. Nothing is read when the
+    configuration names no steps for one. An answer is kept, proven or not,
+    once a run was found: a merged PR's files, run and steps don't change.
+    Before that it is read again at the next look."""
+    if not all(PROOF_STEPS.get(check) for check in checks):
+        return ()
+    answers = {check: _proofs.get((commit, check)) for check in checks}
+    if None in answers.values():
+        found = read_evidence(commit)
+        if found is None:
+            say_once(commit, f"couldn't read what may prove main's {commit[:9]}; the train waits for its CI")
+            return ()
+        answers = {check: prove(found, check, PROOF_STEPS[check]) for check in checks}
+        if found.runs:
+            _proofs.update({(commit, check): answer for check, answer in answers.items()})
+    for check, answer in answers.items():
+        if isinstance(answer, str):
+            say_once(
+                commit,
+                f"{check} on main's {commit[:9]} isn't proven by its pull request, so the train waits for it: {answer}",
+            )
+            return ()
+    return tuple(answer for answer in answers.values() if isinstance(answer, Proof))
+
+
+def proven_past(base: str, main: MainRun) -> tuple[Proof, ...]:
+    """The proof of every check main (its CI on `base` is `main`) hasn't
+    finished, when the train may go past them; else none. A pull request
+    proves its own merge only on top of the main before it, so main's own CI
+    must have passed that commit: otherwise the train waits for `base`'s own,
+    which tells whether a failure is still there."""
+    proofs = proofs_of(base, main.jobs.unfinished) if main.jobs else ()
+    if proofs and glance_main(proofs[0].parent).ci is not MainCI.GREEN:
+        say_once(
+            base,
+            f"main's CI on {proofs[0].parent[:9]}, the commit before {base[:9]}, isn't known to have passed: "
+            f"the train waits for {base[:9]}'s own",
+        )
+        return ()
+    return proofs
+
+
+def go_past(base: str, proofs: tuple[Proof, ...], pr: int) -> None:
+    """Record that `pr` goes on with main's CI unfinished on `base`: said,
+    kept for `look_behind`, and written to a receipt under state/receipts/
+    naming each check and the run that proves it."""
+    for proof in proofs:
+        say(
+            f"#{pr} doesn't wait for {proof.check} on main's {base[:9]}: "
+            f"run {proof.run} of #{proof.pr} passed it on the same files"
+        )
+    _past.append(base)
+    now = datetime.now().astimezone()
+    path = RECEIPTS / f"{now:%Y%m%d-%H%M%S}-{base[:9]}-proven-{pr}.json"
+    RECEIPTS.mkdir(parents=True, exist_ok=True)
+    receipt = {
+        "format": 1,
+        "kind": "proven-checks",
+        "pr": pr,
+        "base": base,
+        "at": now.isoformat(timespec="seconds"),
+        "checks": [{"check": proof.check, "pr": proof.pr, "run": proof.run} for proof in proofs],
+    }
+    path.write_text(json.dumps(receipt) + "\n")
+    say(f"receipt {path}")
+
+
+def look_behind() -> bool:
+    """Read main's CI again on each commit the train went past. One that
+    passed is let go; one whose newest push run failed, or ended any other
+    way (canceled, timed out), stops the train, but for a job GitHub never
+    started, which is rerun (`rerun_dropped`). Whether each could be read:
+    one that couldn't is unknown, and read again at the next look."""
+    known = True
+    for commit in _past.copy():
+        main = glance_main(commit)
+        ended = main.run.get("status") == "completed" and not (main.jobs and main.jobs.unfinished)
+        if main.ci is MainCI.GREEN:
+            _past.remove(commit)
+            say(f"main's CI on {commit[:9]}, which the train went past, passed")
+        elif main.ci is MainCI.RED or ended:
+            _past.remove(commit)
+            raise Stop(
+                f"main's CI didn't pass on {commit[:9]}, which the train went past on its pull request's own checks; "
+                "fix it or rerun it first"
+            )
+        elif main.jobs is None:
+            known = False
+        elif main.jobs.dropped:
+            rerun_dropped(main.run, main.jobs, commit)
+    return known
+
+
+def know_behind(then: str) -> None:
+    """`look_behind` before a merge is armed or made, when unknown isn't
+    enough: a failed read is read again (`read_retrying`), and one that keeps
+    failing stops the train, `then` saying what that leaves true."""
+    read_retrying("main's CI on a commit the train went past", lambda: look_behind() or None, then=then)
+
+
+def say_unfinished() -> None:
+    """Name the main runs the train leaves unfinished as it ends: nothing of
+    its own looks at them, or reruns a job GitHub never started, after that."""
+    for commit in _past:
+        say(
+            f"main's CI on {commit[:9]} hadn't finished when the train ended: look at it "
+            f"(`gh run list --commit {commit}`), "
+            "and rerun it by hand if GitHub never starts a job (the train no longer does)"
+        )
+
+
+def await_main_green(base: str, pr: int, then: str = "", proofs: bool = True) -> None:
+    """Wait for CI on the main commit this PR was tested on. A red main stops
+    the train before another PR builds on it (rule 276), as soon as main
+    shows it: a required check main hasn't finished isn't waited for when the
+    PR that merged as the commit passed it on the same files (`proven_past`;
+    a batch's combined tree, `proofs` False, always waits), so one more PR can
+    land before a failure shows, and a commit gone past is read again here and
+    until the next merge (`look_behind`). Only the required checks count, and a
+    required job GitHub never started is rerun (`rerun_dropped`), a capacity
+    wait pushing the deadline back by its length. Says once that it waits,
+    and stops if the PR leaves OPEN meanwhile (merged by hand). A jobs read
+    that keeps failing stops it, `then` saying what that leaves true (a
+    batch's NOTHING_RED)."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
     said = False
     while True:
-        runs = gh_json(
-            "run",
-            "list",
-            "--branch",
-            MAIN,
-            "--commit",
-            base,
-            "--workflow",
-            CONFIG.workflow,
-            "--json",
-            "status,conclusion,databaseId,event",
-        )
-        verdict = judge_main(runs) if isinstance(runs, list) else MainCI.PENDING
-        pushed = push_runs(runs) if isinstance(runs, list) else []
-        if verdict in {MainCI.PENDING, MainCI.RED} and pushed:
-            newest = max(pushed, key=lambda r: r.get("databaseId") or 0)
-            # The jobs decide when they can be read: only the required checks
-            # gate, so an optional job running or failed doesn't hold the train.
-            jobs = run_jobs(newest, then)
-            if jobs is not None:
-                note_optional(base, jobs)
-                verdict = jobs.ci
-                if jobs.dropped:
-                    deadline += rerun_dropped(newest, jobs, base)
-        if verdict is MainCI.GREEN:
-            return
-        if verdict is MainCI.RED:
+        known = look_behind()
+        main = read_main(base, then)
+        if main.jobs is not None and main.jobs.dropped:
+            deadline += rerun_dropped(main.run, main.jobs, base)
+        if main.ci is MainCI.RED:
             raise Stop(f"main's CI failed on {base[:9]}, the base this PR was tested on; fix main first")
-        if verdict is MainCI.SUPERSEDED:
+        if known and main.ci is MainCI.GREEN:
+            return
+        if known and main.ci is MainCI.SUPERSEDED:
             say(f"main's CI on {base[:9]} was canceled by a later run; going on")
+            return
+        if proofs and known and (proven := proven_past(base, main)):
+            go_past(base, proven, pr)
             return
         if time.monotonic() > deadline:
             raise Stop(f"main's CI on {base[:9]} hasn't finished after {MAIN_DEADLINE_S // 60} min")
@@ -2113,6 +2551,7 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
         view = read_retrying(f"#{pr}", lambda: pr_state(pr), then="; auto-merge not turned on")
         if coderabbit_verdict(view, tested) is Review.FINDINGS:
             raise Stop(f"#{pr}: CodeRabbit left findings on {tested[:9]}; auto-merge not turned on")
+    know_behind("; auto-merge not turned on")
     tip = main_tip(wt)
     if tip is not None and tip != base:
         # main moved since the rebase: arming now would merge onto a main nothing tested.
@@ -2121,7 +2560,8 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
         post_admitted(tested, "failure", f"held: main moved to {tip[:9]} before the merge was armed; landing it again")
         say(f"#{pr}: main moved to {tip[:9]} before the merge was armed; landing it again on the new main")
         return land(name, ask_coderabbit, fixes_main, again=True)
-    # Admitted: every check the train makes before a merge passed on `tested`.
+    # Admitted: every check the train makes before a merge passed on `tested`,
+    # though main's own CI on `base` may be unfinished (`go_past`).
     post_admitted(tested, "success", "admitted for merge")
     # Recorded before the call: GitHub may arm the merge and the call still
     # fail (no answer in time, a non-zero exit, an interrupt). Turning off a
@@ -2171,7 +2611,10 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
                     deadline += extra
                 if verdict is Wait.MERGED:
                     break
+                if not asked:
+                    look_behind()  # a red main stops the train, which turns the merge off on its way out
                 if by_hand and not asked and verdict is Wait.KEEP_WAITING and required_passed(view, required_names()):
+                    know_behind("; the merge not asked for")
                     if events.look():
                         break  # main moved: asking now would merge onto it, untested
                     try:
@@ -2191,7 +2634,8 @@ def land(name: str, ask_coderabbit: bool = False, fixes_main: bool = False, agai
             left = deadline - time.monotonic()
             if left <= 0:
                 raise Stop(f"#{pr}: not merged after {MERGE_DEADLINE_S // 3600} h")
-            events.wait_watching(min(left, FALLBACK_POLL_S if events.alive else POLL_S))
+            # No event tells that main's CI failed on a commit the train went past.
+            events.wait_watching(min(left, FALLBACK_POLL_S if events.alive and not _past else POLL_S))
             if events.moved is not None and not asked:
                 break
             # A merge asked: wait for it; its tree check names any outside merge.
@@ -3586,7 +4030,7 @@ class GitHubBatch:
         if self.dry_run:
             say(f"dry run: would wait for main's CI on {base[:9]}")
             return
-        await_main_green(base, pr, NOTHING_RED)
+        await_main_green(base, pr, NOTHING_RED, proofs=False)  # pragma: no mutate (None is as false)
 
     def build(self, base: str, members: list[Member]) -> Built:
         have(base)
@@ -3778,7 +4222,10 @@ class GitHubBatch:
         return read_retrying(f"#{pr}", lambda: batch_pr(pr))
 
     def merge(self, member: Member) -> str:
-        """The REST squash merge, pinned to the tested head; the merge commit's id."""
+        """The REST squash merge, pinned to the tested head; the merge commit's
+        id. A main not known to be sound behind a PR landed singly before it
+        stops it first."""
+        know_behind(NOTHING_RED)
         try:
             out = run(
                 "gh", "api", "-X", "PUT", f"repos/{'/'.join(REPO)}/pulls/{member.number}/merge",

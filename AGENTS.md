@@ -4,7 +4,7 @@ Guidance for coding agents working on merge-train.
 
 ## What it is
 
-merge-train lands a GitHub repository's pull requests one at a time, or in verified batches of up to three, with guards from real incidents: the PR number comes from the branch, a push is leased on GitHub's head, main's CI must be green before the next PR, a merge is pinned to the tested head, and main's tree is checked after every merge. It is a pure-Python package (`src/merge_train/`, Python 3.15, no runtime dependencies) that shells out to `git`, `gh` and the project's own gate. A project's settings live in its `merge-train.toml` (`src/merge_train/config.py`, `examples/merge-train.toml`); code holds no project's values.
+merge-train lands a GitHub repository's pull requests one at a time, or in verified batches of up to three, with guards from real incidents: the PR number comes from the branch, a push is leased on GitHub's head, main's CI must be green before the next PR (or each check it hasn't finished proven by the merged PR's own run on the same files) and a red main stops the train, a merge is pinned to the tested head, and main's tree is checked after every merge. It is a pure-Python package (`src/merge_train/`, Python 3.15, no runtime dependencies) that shells out to `git`, `gh` and the project's own gate. A project's settings live in its `merge-train.toml` (`src/merge_train/config.py`, `examples/merge-train.toml`); code holds no project's values.
 
 ## Commands
 
