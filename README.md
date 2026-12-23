@@ -4,7 +4,7 @@ Lands a GitHub repository's pull requests one at a time, or in batches of up to 
 
 - the PR number comes from the branch, never typed;
 - the branch is rebased onto the base branch and passes the project's local gate before it is pushed, with a lease on GitHub's head;
-- each PR waits for CI on the main commit it was tested on, so the next one never builds on a red main; only the ruleset's required checks count;
+- each PR waits for CI on the main commit it was tested on, and a red main stops the train; only the ruleset's required checks count, and one that main hasn't finished isn't waited for when the merged PR's own CI passed it on the same files ([below](#checks-the-merged-pull-request-already-passed));
 - a required job GitHub never started is rerun (for want of a runner, after a growing wait, up to a cap);
 - a merge is pinned to the tested head, and main's tree must equal the tested tree after it;
 - at most a configured number of open PRs count (parked ones don't), and reviews and failed checks are said once.
@@ -39,6 +39,29 @@ quick = ["just", "verify"]
 ```
 
 The file is checked once at start: an unknown key, a wrong type or a check named outside `[ci] required` stops it with the file and the key. `$TRAIN_STATE_DIR` overrides `[paths] state_dir`, which holds `heavy.lock`, `state/` (the train log, `seen-reviews.json`, `train.lock`, `receipts/`, `coderabbit.lock`), `verify/`, `bundles/` and the gate's logs.
+
+### Checks the merged pull request already passed
+
+After a merge, main's CI runs again what the pull request's own CI ran. `[ci.proof_steps]` names, per required check, the steps that must have run and passed for the pull request's run to stand in for main's:
+
+```toml
+[ci.proof_steps]
+"Tests" = ["Run just test", "Contract tests"]
+```
+
+A check with no entry, or an empty list, is always waited for, so without the table the train waits for every check. With it, the next PR doesn't wait for a check main hasn't finished (queued, running, or never started) on commit C when all of this is proven:
+
+- C is the merge commit of one pull request into the base branch, from the repository itself, and has one parent;
+- the pull request's head contains that parent and has the same tree as C, and no other pull request ever had its branch;
+- the newest `pull_request` run of the CI workflow on that head was made at least 10 minutes after the pull request's base branch last changed;
+- in that run the check's job succeeded, every step named here ran and succeeded in it, every job in its `[ci.feeders]` entry succeeded (a skipped one didn't), and all of them finished within the 24 hours before the merge;
+- main's own CI passed the commit before C, so the train never goes past two unfinished commits in a row.
+
+Anything else, a failed read or an unexpected answer included, isn't proof: the train waits as before, and says once which fact is missing. Every step the job can skip must be in the table, whether an `if:`, a matrix leg or a changed path decides it: the train doesn't notice that a step left out was skipped on the pull request. Nor does it compare the runner: a job that runs on another machine or image for a pull request than on main still counts when its named steps ran. Copy each name as GitHub shows it in the run: a step's `name:`, else `Run ` and the first line of its `run:`. A step that uses an action in the same repository has no stable name (GitHub adds the commit), so give it one. A name that no longer matches makes the train wait.
+
+A failure on main still stops the train, proven or not. The train goes on reading main's CI on a commit it went past until it passes: before it arms or makes a merge, where a read that keeps failing for 15 minutes stops it, and every 90 seconds while a PR is armed. A run that ends any way but green stops the train, turns off the auto-merge it armed and holds the PR; a canceled run or a timeout counts too, unless a newer push run of the same commit exists. A run that never ends has no deadline of its own, but the PR after the next one then waits for main's own CI. The cost is that one more PR can land before a failure on main shows.
+
+The log names each check the train didn't wait for and the run that proves it, and `state/receipts/<time>-<commit>-proven-<PR>.json` records both. While the train runs, it still reruns a job GitHub never started, and stops when its reruns are used up. When it ends with a commit it went past unfinished, it names it: from then on, only a workflow of the project's own, or a person, reruns such a job. A batch waits for main's own CI before it builds its combined tree, whose run, not a `pull_request` one, proves nothing; a member it lands on its own goes as any single PR does.
 
 ## Commands
 

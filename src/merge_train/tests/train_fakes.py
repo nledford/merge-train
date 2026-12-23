@@ -36,6 +36,9 @@ H = "h" * 40
 CHECK_MAC = "Check (macos-latest)"
 UI_AGG = "UI journeys (Chromium, axe-core, keyboard)"
 MUT_AGG = "Mutation testing (changed code)"
+# The steps each required check must have run to prove it (`[ci.proof_steps]`),
+# where a test turns the proofs on; the other checks are always waited for.
+PROOF_STEPS = {CHECK_MAC: ("just test", "Run the service contract"), UI_AGG: ("Run every shard passed",)}
 REAL_RUN = subprocess.run
 REAL_GIT = shutil.which("git") or "git"
 BAD_GATEWAY = subprocess.CompletedProcess(("gh",), 1, "", "HTTP 502: Bad Gateway")
@@ -106,6 +109,33 @@ def green_run(*replace: dict, without: tuple[str, ...] = ()) -> list[dict]:
     by_name = {j["name"]: j for j in replace}
     jobs = [by_name.pop(name, job(name)) for name in names if name not in without]
     return jobs + list(by_name.values())
+
+
+def step(name: str, conclusion: str | None = "success") -> dict:
+    """A job's step as GitHub's jobs API gives it."""
+    return {"name": name, "status": "completed", "conclusion": conclusion, "number": 1}
+
+
+def ran_jobs(*replace: dict) -> list[dict]:
+    """A pull request's CI run whose jobs all passed and ran every step of
+    `PROOF_STEPS`, among others skipped, with `replace`'s jobs in place."""
+    return [
+        {"steps": [step("Set up job"), *map(step, PROOF_STEPS.get(j["name"], ())), step("Push only", "skipped")], **j}
+        for j in green_run(*replace)
+    ]
+
+
+# The CI run on a main commit, as (status, conclusion, jobs): the macOS check
+# still queued, passed, or failed.
+type MainRun = tuple[str, str, list[dict]]
+MAIN_WAITING: MainRun = ("in_progress", "", green_run(job(CHECK_MAC, "queued", None)))
+MAIN_GREEN: MainRun = ("completed", "success", green_run())
+MAIN_RED: MainRun = ("completed", "failure", green_run(job(CHECK_MAC, conclusion="failure")))
+
+
+def turns(seconds: float, then: MainRun, first: MainRun = MAIN_WAITING) -> Callable[[float], MainRun]:
+    """A main run that is `first` until the clock's `seconds`, `then` after."""
+    return lambda now: first if now < seconds else then
 
 
 def dropped(name: str, job_id: int = 7) -> dict:
@@ -191,6 +221,10 @@ class FakePR:
     auto_merge: bool = False
     merge_commit: str | None = None
     fork: str | None = None  # the owner of the fork the PR's branch is on; None: the repository's own branch
+    ci: dict = field(default_factory=dict)  # what differs in its own CI run, as the runs API gives it
+    ci_jobs: list[dict] | None = None  # that run's jobs; None: each passed and ran its steps
+    retargeted: list[str] = field(default_factory=list)  # when its base branch changed
+    merged_at: str = "2026-12-17T12:00:00Z"  # two hours after `job`'s end
 
 
 def passed_checks(number: int) -> list[dict]:
@@ -267,6 +301,11 @@ class FakeGitHub:
         # The `merge-train/admitted` statuses posted on each commit, oldest
         # first: (state, description). A failing "status" read fails a post.
         self.statuses: dict[str, list[tuple[str, str]]] = {}
+        # The CI run (id 500 + the PR) on the main commit a PR merged as, by
+        # the clock's seconds; a PR not listed has run 50, as any commit.
+        # Its own CI run has the id 900 + the PR.
+        self.main_after: dict[int, Callable[[float], MainRun]] = {}
+        self.reran: list[int] = []  # the runs of `main_after` rerun, in order
         self.origin = origin
         self.work = work
         if origin is not None and work is not None:
@@ -279,6 +318,8 @@ class FakeGitHub:
         monkeypatch.setattr(train, "_reruns", {})
         monkeypatch.setattr(train, "_armed", set())
         monkeypatch.setattr(train, "_said", set())
+        monkeypatch.setattr(train, "_past", [], raising=False)
+        monkeypatch.setattr(train, "_proofs", {}, raising=False)
         monkeypatch.setattr(train, "watched_at", float("-inf"))
         if state is None:
             monkeypatch.setattr(train, "watch", lambda: None)
@@ -632,6 +673,13 @@ class FakeGitHub:
                 if self.fails("jobs"):
                     return BAD_GATEWAY
                 run_id = int(path.split("/")[-2])
+                if run_id - 900 in self.prs:
+                    own = self.prs[run_id - 900].ci_jobs
+                    return BAD_GATEWAY if self.fails("own_jobs") else {"jobs": ran_jobs() if own is None else own}
+                if run_id - 500 in self.main_after:
+                    attempt = 1 + self.reran.count(run_id)
+                    _, _, jobs = self.main_after[run_id - 500](self.clock.monotonic())
+                    return {"jobs": [{**j, "run_attempt": attempt} for j in jobs]}
                 if run_id in self.dispatched:
                     jobs = self.dispatched[run_id]["jobs"]
                     return {"total_count": len(jobs), "jobs": jobs}
@@ -639,6 +687,17 @@ class FakeGitHub:
                 if self.clock.monotonic() < self.main_ready_at:
                     jobs = [{**j, "status": "in_progress", "conclusion": None} for j in jobs]
                 return {"jobs": [{**j, "run_attempt": self.attempt + 1} for j in jobs]}
+            case ("api", path) if "/actions/workflows/" in path:
+                if self.fails("own_runs"):
+                    return BAD_GATEWAY
+                asked_of = re.fullmatch(
+                    rf"repos/{train.CONFIG.repo}/actions/workflows/{train.CONFIG.workflow_file}/runs"
+                    r"\?head_sha=(\w+)&event=pull_request&per_page=100",
+                    path,
+                )
+                assert asked_of, f"an unknown read of a workflow's runs: {path}"
+                runs = [self.own_run(pr) for pr in self.prs.values() if self.head(pr) == asked_of[1]]
+                return {"total_count": len(runs), "workflow_runs": runs}
             case ("api", path) if path.endswith("/annotations"):
                 job_id = int(path.split("/")[-2])
                 self.annotations_read.append(job_id)
@@ -669,12 +728,20 @@ class FakeGitHub:
                 if self.flag(rest, "--branch") != train.MAIN or (commit is not None and not self.on_main(commit)):
                     return []
                 tip = commit or (self.main_sha if self.origin is None else self.origin_tip(train.MAIN))
+                for pr in self.prs.values():
+                    if pr.merge_commit == tip and pr.number in self.main_after:
+                        status, conclusion, _ = self.main_after[pr.number](self.clock.monotonic())
+                        run = {"status": status, "conclusion": conclusion, "databaseId": 500 + pr.number}
+                        return [{**run, "event": "push", "headSha": tip}]
                 _, conclusion = self.attempts[min(self.attempt, len(self.attempts) - 1)]
                 status = "in_progress" if self.clock.monotonic() < self.main_ready_at else "completed"
                 conclusion = "" if status == "in_progress" else conclusion
                 return [{"status": status, "conclusion": conclusion, "databaseId": 50, "event": "push", "headSha": tip}]
             case ("run", "view", run_id, *_):
                 return self.dispatched.get(int(run_id))
+            case ("run", "rerun", run_id, "--failed") if int(run_id) - 500 in self.main_after:
+                self.reran.append(int(run_id))
+                return ""
             case ("run", "rerun", "50", "--failed", *_):
                 self.reruns.append(self.clock.monotonic())
                 self.attempt += 1
@@ -757,6 +824,11 @@ class FakeGitHub:
             assert rest[at - 1] == flag, f"gh api {key} not passed with {flag}: {rest}"
         assert (self.field(rest, "owner"), self.field(rest, "name")) == train.REPO, f"another repo: {rest}"
         oid = self.field(rest, "oid") or ""
+        if "timelineItems" in (self.field(rest, "query") or ""):
+            if self.fails("merged"):
+                return BAD_GATEWAY
+            merged = [self.merged_as(pr) for pr in self.prs.values() if pr.merge_commit == oid]
+            return {"data": {"repository": {"object": {"associatedPullRequests": {"nodes": merged}}}}}
         if oid not in self.outside:
             return BAD_GATEWAY
         number, who = self.outside[oid]
@@ -764,6 +836,25 @@ class FakeGitHub:
         prs = [{"number": number, "mergedBy": user}] if number is not None else []
         commit = {"associatedPullRequests": {"nodes": prs}, "committer": {"user": user}}
         return {"data": {"repository": {"object": commit}}}
+
+    def merged_as(self, pr: FakePR) -> dict:
+        """A merged PR as its merge commit's query reads it."""
+        changes = {"pageInfo": {"hasPreviousPage": False}, "nodes": [{"createdAt": at} for at in pr.retargeted]}
+        listed = self.listed(pr)
+        fields = ("number", "state", "baseRefName", "headRefName", "headRefOid", "isCrossRepository", "mergeCommit")
+        return {**{key: listed[key] for key in fields}, "mergedAt": pr.merged_at, "timelineItems": changes}
+
+    def own_run(self, pr: FakePR) -> dict:
+        """A PR's own CI run as the runs API gives it."""
+        return {
+            "id": 900 + pr.number,
+            "event": "pull_request",
+            "head_branch": pr.branch,
+            "head_sha": self.head(pr),
+            "head_repository": {"full_name": train.CONFIG.repo},
+            "created_at": "2026-12-16T14:00:00Z",
+            **pr.ci,
+        }
 
     def rest_merge(self, number: int, rest: list[str]) -> object:
         """`PUT /pulls/{n}/merge`, pinned: GitHub refuses when the head moved off `sha`."""

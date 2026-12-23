@@ -61,6 +61,7 @@ class Config:
     pr_only_checks: frozenset[str]
     other_workflow_checks: frozenset[str]
     feeders: Mapping[str, Feeders]
+    proof_steps: Mapping[str, tuple[str, ...]]
     ignored_job_prefixes: tuple[str, ...]
     dispatch_only_job_prefixes: tuple[str, ...]
     job_lanes: tuple[tuple[str, str], ...]
@@ -239,6 +240,7 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
     ignored = ci.texts("ignored_job_prefixes")
     dispatch_only = ci.texts("dispatch_only_job_prefixes")
     feeders = _feeders(ci, ci.take("feeders", {}))
+    proof_steps = _proof_steps(ci, ci.take("proof_steps", {}))
     lanes = ci.take("lanes", {})
     if not isinstance(lanes, dict) or not all(k and isinstance(v, str) and v.strip() for k, v in lanes.items()):
         raise ci.error("[ci.lanes] must map job-name prefixes to lane names")
@@ -248,10 +250,14 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
         ("pr_only", pr_only),
         ("other_workflow_checks", other),
         ("feeders", set(feeders)),
+        ("proof_steps", set(proof_steps)),
     ):
         stray = sorted(names - required)
         if stray:
             raise ci.error(f"[ci] {what} names checks not in [ci] required: {', '.join(stray)}")
+    never_in_ci = sorted(set(proof_steps) & other)
+    if never_in_ci:
+        raise ci.error(f"[ci] proof_steps names checks another workflow reports: {', '.join(never_in_ci)}")
 
     gates = _Section(source, data, "gates")
     quick = gates.command("quick", required=True)
@@ -298,6 +304,7 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
         pr_only_checks=pr_only,
         other_workflow_checks=other,
         feeders=MappingProxyType(feeders),
+        proof_steps=MappingProxyType(proof_steps),
         ignored_job_prefixes=ignored,
         dispatch_only_job_prefixes=dispatch_only,
         job_lanes=tuple(lanes.items()),
@@ -308,6 +315,14 @@ def parse(data: Mapping[str, object], source: Path, env: Mapping[str, str]) -> C
         busy=busy,
         target_env=target_env,
     )
+
+
+def _proof_steps(ci: _Section, raw: object) -> dict[str, tuple[str, ...]]:
+    """The steps each required check must have run for a pull request's own
+    run of it to stand in for main's; none named (or no entry): never."""
+    if not isinstance(raw, dict):
+        raise ci.error("[ci.proof_steps] must be a table of required checks")
+    return {check: ci.check_texts(f"proof_steps.{check!r}", steps) for check, steps in raw.items()}
 
 
 def _feeders(ci: _Section, raw: object) -> dict[str, Feeders]:

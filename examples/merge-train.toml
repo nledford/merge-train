@@ -89,6 +89,17 @@ dispatch_only_job_prefixes = []
 needs = ["Changed paths"]
 shards = ["Tests (shard "]
 
+# For each required check the CI workflow reports: the steps that must have
+# run and passed in a pull request's own CI run for the next one not to wait
+# for the check on main, when the pull request merged with exactly the files
+# it was tested on (README, "Checks the merged pull request already passed").
+# Name every step the job can skip, as GitHub shows it: its `name:`, else
+# "Run " and the first line of its `run:`. A check with no entry, or an empty
+# list, is always waited for. Empty by default.
+[ci.proof_steps]
+"Lint" = ["Run just lint"]
+"Tests" = ["Run every shard passed"]
+
 # A failing job's name prefix and the changed-paths lane its paths are in:
 # after a red batch, the member whose changes touch that lane is retested
 # first. Any other job checks code (the `docs-only` lane not "true").

@@ -702,7 +702,7 @@ def _queued(minutes_ago: int) -> dict:
 
 def test_a_required_job_queued_past_the_limit_counts_as_never_started() -> None:
     assert judge_jobs(_green_run(_queued(30)), now=NOW).dropped == (CHECK_MAC,)
-    assert judge_jobs(_green_run(_queued(10)), now=NOW) == JobsVerdict(MainCI.PENDING)
+    assert judge_jobs(_green_run(_queued(10)), now=NOW) == JobsVerdict(MainCI.PENDING, unfinished=(CHECK_MAC,))
 
 
 def test_the_run_attempt_is_carried() -> None:
